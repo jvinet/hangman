@@ -1,0 +1,154 @@
+# hangman serve configuration for vm-ops.
+# Copy to ~/.config/hangman/serve.toml in the operator's account.
+
+# The vm-ops tailnet address only. On any other interface a source IP
+# proves nothing, so a wildcard address is refused.
+listen = "100.64.0.1:7700"
+
+# The allowlist: only these tailnet IPs may submit requests. Add one
+# [[allow]] table per host. ip is one exact address (no CIDR ranges), and
+# host is the name the TUI shows for it. Any other address gets a 403 and
+# an alert in the TUI. The source IP is enough to identify the caller
+# because, over the tailnet, it is bound to its node's WireGuard key.
+[[allow]]
+ip = "100.64.0.2"
+host = "vm-dev"
+
+[requests]
+pending_ttl = "15m"      # a request nobody approves in this time expires
+timeout_default = "5m"   # how long an approved command may run...
+timeout_max = "1h"       # ...and the most a request may ask for
+max_body_bytes = 1048576 # script plus aux files
+max_running = 4          # approved requests run at most this many at once
+
+[execution]
+# The account approved commands run as, through sudo and the helper.
+# Never the account that runs hangman.
+run_as = "ops"
+helper_binary = "/usr/local/bin/hangman" # root-owned; the sudoers rule names it
+path = "/usr/local/sbin:/usr/local/bin:/usr/bin"
+bash = ["/usr/bin/bash"]
+python = ["/usr/bin/python3"] # [] disables python requests
+output_cap = 1048576          # bytes kept per stream
+# The only paths a command may write besides its request directory. A path
+# that doesn't exist is skipped.
+writable_paths = [
+  "/home/ops/.aws/sso/cache", # the AWS CLI refreshes its SSO token here
+  "/home/ops/.aws/cli/cache", # and caches role credentials here
+  "/home/ops/.kube/cache",    # kubectl's caches
+]
+# The environment every command gets. Requests carry none.
+env = {}
+
+[notify]
+# When a request arrives, the console asks your terminal for a desktop
+# notification, as Claude Code does: an escape sequence that ssh and tmux
+# carry to the terminal. Use the one your terminal understands:
+#   osc777  Ghostty
+#   osc9    iTerm2. Ghostty and kitty read it too, with no title
+#   osc99   kitty, the only one that takes expire below
+#   none    no notification
+# Nothing is sent while the console has focus, since the list is in view.
+method = "osc777"
+
+# Also ring the bell. Ghostty's bell is silent by default: it marks the
+# window as wanting attention, and puts a bell in its title, until you come
+# back. tmux passes the bell on even from a hidden window, and flags the
+# window in its status line.
+bell = true
+
+# Show the notification again this often while a request waits and the
+# console is out of sight. "0s" never repeats; otherwise at least "10s".
+remind = "0s"
+
+# How long a notification stays: "default" leaves it to the desktop,
+# "never" keeps it until you dismiss it, and a duration such as "30s"
+# closes it then. osc99 only: Ghostty asks for nothing, so the desktop's
+# notification server decides, and Ghostty withdraws it when you focus the
+# terminal.
+# expire = "default"
+
+# How many tmux servers sit between hangman and your terminal. Unset, it is
+# one when hangman runs in tmux ($TMUX is set) or was started over ssh from
+# a tmux pane (TERM starts with "tmux": ssh carries TERM but not $TMUX),
+# and none otherwise. Set it, to the total, when hangman can't tell: tmux
+# on both ends of the ssh (2), or a tmux whose TERM doesn't start with
+# "tmux". Each tmux needs allow-passthrough set to all: with on, it drops a
+# notification while hangman's window is hidden.
+# tmux_layers = 1
+
+[vetting]
+# The AI vetter: a model that reads each request before you decide on it,
+# in two passes. The first reads the payload, with its comments removed,
+# without the agent's description, and says what it does: its effects,
+# what it decodes, and warnings. The second compares the description with
+# that account, never seeing the payload, lists where they disagree, and
+# says whether it found a reason to deny the request. The report sits in
+# the review beside the description, and never goes back to the agent
+# unless you deny with D, which sends its deny reason as yours. It
+# only warns, or recommends denying: it never approves or recommends
+# approving, and "nothing found" doesn't mean safe. While it reads, Approve
+# asks you before approving without the report.
+#
+# backend is "claude" (Claude Code in print mode, on a Claude subscription)
+# or "openai" (an OpenAI-compatible chat completions endpoint). Unset, the
+# vetter is off. docs/runbooks/install-vm-ops.md sets up either one.
+# backend = "claude"
+
+timeout = "3m"           # for both passes; past it, the review says the vetter failed
+max_input_bytes = 131072 # a larger payload isn't vetted, and the review says so
+max_running = 2          # vets at once; the rest wait their turn
+
+# What the model should know about vm-ops, on top of [tools] notes, which
+# it also gets. It reads this as your word, so keep it to facts.
+# notes = """
+# Kube contexts ending in -ro are read-only. acme-prd is the
+# production admin context."""
+
+[vetting.claude]
+# The claude binary, run as run_as through sudo, with no tools, no MCP
+# servers, no hooks and no CLAUDE.md, from /. run_as = "" runs it as your
+# own account, for testing only: the header says so in red.
+program = "/home/hangman-vetter/.local/bin/claude"
+run_as = "hangman-vetter"
+# model = "sonnet"  # anything claude --model takes; unset, Claude Code's default
+# effort = "high"   # low, medium, high, xhigh or max; unset, Claude Code's default
+
+[vetting.openai]
+# An OpenAI-compatible chat completions endpoint, such as OpenCode Zen's.
+url = "https://opencode.ai/inference/openai/v1/chat/completions"
+model = "deepseek-v4-pro"
+# A file holding the API key alone. hangman refuses to start when another
+# account can read it: approved commands run as one.
+api_key_file = "~/.config/hangman/vetter.key"
+# json_object asks for JSON and puts the schema in the prompt; json_schema
+# also asks the endpoint to enforce the schema, where it can; none asks for
+# neither. hangman checks every answer against its schema either way.
+response_format = "json_object"
+# max_tokens = 0  # 0 leaves the answer's length to the endpoint
+
+[audit]
+db = "~/.local/state/hangman/audit.db"
+output_retention = "full" # full, capped or none
+retention_cap = 65536     # bytes per stream, with capped
+
+[tools]
+probe_timeout = "10s"
+notes = """
+Always pass --context to kubectl. Use acme-prd-ro for reads.
+Name the profile on every AWS command: aws --profile <Account>/<Role> ...
+There is no default profile."""
+
+[[tools.featured]]
+name = "kubectl"
+version = ["kubectl", "version", "--client"]
+note = "Always pass --context."
+
+[[tools.featured]]
+name = "aws"
+
+[[tools.featured]]
+name = "psql"
+
+[[tools.featured]]
+name = "jq"

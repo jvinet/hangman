@@ -1,0 +1,16 @@
+# /etc/sudoers.d/hangman — install with: visudo -cf hangman.sudoers && install -m 0440 hangman.sudoers /etc/sudoers.d/hangman
+#
+# The operator's account (the one that runs `hangman serve`) may run exactly
+# one command as ops, with no password: the root-owned helper. Replace
+# OPERATOR with that account's name. The helper path must match
+# execution.helper_binary in serve.toml, and the binary must be root-owned
+# so that neither account can replace it.
+OPERATOR ALL=(ops) NOPASSWD: /usr/local/bin/hangman helper
+
+# With [vetting] backend = "claude", the same account may also run Claude
+# Code as hangman-vetter: an account with no cloud credentials, which can't
+# write hangman's files or use the rule above. Claude Code reads
+# attacker-written text, so it never runs as the operator's account, which
+# could run the helper as ops. Uncomment it, with the path in
+# vetting.claude.program.
+# OPERATOR ALL=(hangman-vetter) NOPASSWD: /home/hangman-vetter/.local/bin/claude

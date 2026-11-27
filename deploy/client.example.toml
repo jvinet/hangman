@@ -1,0 +1,105 @@
+# hangman's client config in vm-dev: ~/.config/hangman/client.toml
+
+# The broker in vm-ops. HANGMAN_URL overrides it.
+url = "http://100.64.0.1:7700"
+
+# A command to run when a request starts waiting for the operator (with the
+# argument wait) and when it stops (end), for example to color the agent's
+# tmux tab. See the README's "Showing that a request waits on you".
+# notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
+
+# Routing: which bash commands an agent harness sends through hangman instead
+# of running here (see the README's Routing section). `hangman route --help`
+# explains every setting, and `hangman route --test` checks [route.tests].
+#
+# Each target a command names (a kube context, an AWS profile, a host) is
+# checked against the rules that list that kind, and each program it runs
+# against the rules that name that program, in order. The first match
+# decides; nothing matching means local. A command goes through hangman if
+# anything in it does. In patterns, * matches anything and case is ignored.
+
+# prd, stg and the management account go through hangman, and so does
+# anything on the internal domain.
+[[route.rule]]
+to       = "hangman"
+contexts = ["prod", "staging", "acme-prd*", "acme-stg*"]
+profiles = ["Production/*", "Staging/*", "Management/*"]
+hosts    = ["*.internal.example.com"]
+note     = "Requests can't use assume: name the profile with aws --profile <Account>/<Role>. hangman tools shows the operator's notes, including the kube context names."
+
+# Calls that reach no cluster or AWS account need no --context or --profile.
+[[route.rule]]
+to      = "local"
+program = "kubectl"
+args    = ["config *", "completion *", "kustomize *", "plugin *", "version --client*", "*--dry-run=client*", "*--help*", "-h", "* -h", "help*"]
+
+[[route.rule]]
+to      = "local"
+program = "helm"
+args    = ["template *", "lint *", "package *", "dependency *", "dep *", "repo *", "search *", "show *", "pull *", "create *", "version*", "completion *", "env*", "plugin *", "*--help*", "-h", "* -h", "help*"]
+
+[[route.rule]]
+to      = "local"
+program = "aws"
+args    = ["configure *", "help", "* help", "--version", "*--help*"]
+
+# Tools that name their environment in an argument rather than a context or
+# a profile.
+[[route.rule]]
+to      = "hangman"
+program = "pulumi"
+args    = ["*production*", "*staging*"]
+
+[[route.rule]]
+to      = "hangman"
+program = "terraform"
+args    = ["*production*", "*staging*"]
+
+[[route.rule]]
+to      = "hangman"
+program = "kafkactl"
+args    = ["*production-*", "*staging-*"]
+
+[[route.rule]]
+to      = "hangman"
+program = "awslogs"
+args    = ["*/acme/prd/*", "*/acme/stg/*", "*/eks/acme-prd/*", "*/eks/acme-stg/*"]
+
+# kubectl and helm must name a context, and aws a profile. Without one they
+# use vm-dev's default, which routing can't see.
+[route.require]
+context = ["kubectl", "helm"]
+profile = ["aws"]
+
+[route.tests]
+hangman = [
+  "kubectl --context prod get pods",
+  "kubectl --context staging get pods -o json | jq '.items[].metadata.name'",
+  "kubectl get pods --context=acme-prd-ro -n web",
+  "sudo -E bash -c 'kubectl --context acme-stg get ns'",
+  "assume --exec 'aws s3 ls' Production/ReadOnlyAccess",
+  "aws --profile Management/AdministratorAccess organizations list-accounts",
+  "AWS_PROFILE=Staging/AdministratorAccess aws eks list-clusters",
+  "curl -s https://grafana.internal.example.com/api/health",
+  "pulumi up --stack production",
+  "terraform -chdir=terraform/staging plan",
+  "kafkactl --context production-us consume orders --from-beginning",
+  "awslogs get /acme/prd/app ALL --start='1h ago'",
+]
+local = [
+  "git status",
+  "rg -n route internal/",
+  "make test",
+  "hangman run -d 'list pods' -- kubectl --context prod get pods -o json | jq .",
+  "kubectl version --client",
+  "kubectl config get-contexts",
+  "helm template charts/web",
+  "aws --profile Development/AdministratorAccess s3 ls",
+  "git commit -m 'fix the link to https://grafana.internal.example.com'",
+  "curl -s https://example.com/",
+]
+blocked = [
+  "kubectl get pods",
+  "helm list",
+  "aws s3 ls",
+]

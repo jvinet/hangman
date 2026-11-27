@@ -1,0 +1,64 @@
+# Pre-commit configuration for hangman
+# Install: pre-commit install
+# Run:     pre-commit run --all-files
+# Update:  pre-commit autoupdate
+
+repos:
+  # General hygiene
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^dist/
+      - id: end-of-file-fixer
+        exclude: ^dist/
+      - id: check-yaml
+        args: ['--allow-multiple-documents']
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  # Go housekeeping
+  - repo: https://github.com/TekWizely/pre-commit-golang
+    rev: v1.0.0-rc.4
+    hooks:
+      - id: go-mod-tidy-repo
+
+  # golangci-lint at commit time, via the upstream hooks (no local scripts).
+  # `golangci-lint-fmt` runs the formatters configured in .golangci.yml
+  # (gofumpt, gci, golines); `golangci-lint` lints only what changed since
+  # HEAD, and `make lint` lints the whole repo.
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v2.15.0
+    hooks:
+      - id: golangci-lint-fmt
+      - id: golangci-lint
+
+  # Keep go.mod's Go version and .tool-versions' golang pin from drifting.
+  - repo: local
+    hooks:
+      - id: check-go-version-sync
+        name: check go.mod's go version matches .tool-versions' golang pin
+        language: system
+        entry: >-
+          bash -c 'mod=$(sed -n "s/^go //p" go.mod);
+          pin=$(sed -n "s/^golang //p" .tool-versions);
+          [ -n "$pin" ] && [ "$mod" = "$pin" ] ||
+          { echo "go.mod says go $mod, .tool-versions says golang ${pin:-nothing}"; exit 1; }'
+        files: ^(go\.mod|\.tool-versions)$
+        pass_filenames: false
+
+  # Secret scanning
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        exclude: ^dist/
+
+  # YAML style (sequence indentation etc.; config in .yamllint.yml)
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: ['-c', '.yamllint.yml']

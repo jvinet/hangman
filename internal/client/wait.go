@@ -1,0 +1,242 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/jvinet/hangman/internal/protocol"
+)
+
+const maxPoll = 60 * time.Second
+
+// follow long-polls until the request is final or waitFor passes. An
+// interrupt cancels a request that is still pending. n sees each response
+// the broker sends; last, when it came from the broker, it has seen already.
+func follow(
+	ctx context.Context,
+	c *Client,
+	last protocol.Response,
+	waitFor time.Duration,
+	asJSON bool,
+	o IO,
+	n *notifier,
+) int {
+	// However the client stops waiting, a wait it began ends with it.
+	defer func() { n.stop(last.Status) }()
+	deadline := time.Now().Add(waitFor)
+	for !last.Status.Final() {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return finish(&last, asJSON, o)
+		}
+		resp, err := c.Get(ctx, last.ID, min(remaining, maxPoll))
+		switch {
+		case ctx.Err() != nil:
+			// Before the withdrawal, which can take seconds: Claude Code
+			// sends SIGKILL 1.5 s after the SIGTERM that got us here.
+			n.stop(last.Status)
+			return interrupted(ctx, c, &last, o)
+		case errors.Is(err, errUnreachable):
+			if time.Until(deadline) <= time.Second {
+				o.say("unreachable: %v; the request may still be pending: run: hangman wait %s", err, last.ID)
+				return ExitUnreachable
+			}
+			time.Sleep(time.Second)
+			continue
+		case err != nil:
+			o.say("failed: %v", err)
+			return ExitFailed
+		}
+		last = resp
+		n.observe(&last)
+	}
+	return finish(&last, asJSON, o)
+}
+
+// interrupted withdraws a pending request when the agent's command is
+// interrupted, so it isn't approved later with nobody waiting.
+func interrupted(ctx context.Context, c *Client, last *protocol.Response, o IO) int {
+	if last.Status == protocol.StatusRunning {
+		o.say("running: the command continues; run: hangman wait %s", last.ID)
+		return ExitPending
+	}
+	// ctx is already canceled: the withdrawal gets a context of its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	resp, err := c.Cancel(ctx, last.ID)
+	var he *HTTPError
+	if err != nil && (!errors.As(err, &he) || he.Status != 409) {
+		o.say("canceled: interrupted, but withdrawing request %s failed: %v", last.ID, err)
+		return ExitPending
+	}
+	if resp.Status == protocol.StatusCanceled {
+		o.say("canceled: interrupted; request %s was withdrawn", last.ID)
+		return ExitPending
+	}
+	o.say("%s: interrupted; run: hangman wait %s", resp.Status, last.ID)
+	return ExitPending
+}
+
+// finish prints a response and returns the exit code for it.
+func finish(resp *protocol.Response, asJSON bool, o IO) int {
+	code := exitCode(resp)
+	if asJSON {
+		enc := json.NewEncoder(o.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(resp) //nolint:errcheck // nowhere to report it
+		return code
+	}
+	if resp.Stdout != nil {
+		write(o.Stdout, *resp.Stdout)
+	}
+	if resp.Stderr != nil {
+		write(o.Stderr, *resp.Stderr)
+	}
+	if len(resp.Redactions) > 0 {
+		parts := make([]string, 0, len(resp.Redactions))
+		for _, r := range resp.Redactions {
+			parts = append(parts, fmt.Sprintf("%s in %s (%d)", r.Rule, r.Stream, r.Count))
+		}
+		o.say("redacted: %s", strings.Join(parts, ", "))
+	}
+	if resp.Truncated != nil && *resp.Truncated {
+		o.say("truncated: the output reached the broker's cap; filter it in the request")
+	}
+	statusLine(resp, code, o)
+	return code
+}
+
+func statusLine(resp *protocol.Response, code int, o IO) {
+	switch resp.Status {
+	case protocol.StatusCompleted:
+		switch {
+		case resp.Signal != "":
+			o.say("signal: %s ended the command", resp.Signal)
+		case code == 127:
+			o.say("exit 127: a command was not found; see hangman tools")
+		}
+	case protocol.StatusPending, protocol.StatusRunning:
+		o.say("%s: request %s (code %s) is not finished; run: hangman wait %s", resp.Status, resp.ID, resp.Code, resp.ID)
+	default:
+		o.say("%s: %s", resp.Status, resp.Reason)
+	}
+}
+
+func exitCode(resp *protocol.Response) int {
+	switch resp.Status {
+	case protocol.StatusCompleted:
+		if n, ok := resp.ExitStatus(); ok {
+			return n
+		}
+		if sig := unix.SignalNum(resp.Signal); sig != 0 {
+			return 128 + int(sig)
+		}
+		return ExitFailed
+	case protocol.StatusDenied:
+		return ExitDenied
+	case protocol.StatusRefused:
+		return ExitUsage
+	case protocol.StatusFailed:
+		return ExitFailed
+	}
+	return ExitPending // pending, running, expired, canceled
+}
+
+// waitOpts are hangman wait's flags.
+type waitOpts struct {
+	wait time.Duration
+	json bool
+}
+
+// define declares hangman wait's flags. waitHelp explains each one.
+func (opts *waitOpts) define(fs *flag.FlagSet) {
+	fs.DurationVar(&opts.wait, "wait", defaultWait(), "how long to wait before exiting 75")
+	fs.BoolVar(&opts.json, "json", false, "print the whole response as JSON")
+}
+
+// Wait is `hangman wait ID [--wait DUR] [--json]`.
+func Wait(args []string, o IO) int {
+	if _, err := envWait(); err != nil {
+		o.say("refused: %v", err)
+		return ExitUsage
+	}
+	var opts waitOpts
+	fs := newFlagSet("wait", o)
+	opts.define(fs)
+	if err := parseInterspersed(fs, args); err != nil {
+		return helpOrUsage(err, &waitHelp, o)
+	}
+	if fs.NArg() != 1 {
+		return usageError(&waitHelp, o)
+	}
+	c, err := FromEnv()
+	if err != nil {
+		o.say("%v", err)
+		return ExitUsage
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	// The request's status is unknown until the broker's first answer, so
+	// the notifier hasn't seen this one.
+	id := fs.Arg(0)
+	return follow(ctx, c, protocol.Response{ID: id, Status: protocol.StatusPending}, opts.wait, opts.json, o,
+		newNotifier(c.notify, id))
+}
+
+// Cancel is `hangman cancel ID`.
+func Cancel(args []string, o IO) int {
+	fs := newFlagSet("cancel", o)
+	if err := parseInterspersed(fs, args); err != nil {
+		return helpOrUsage(err, &cancelHelp, o)
+	}
+	if fs.NArg() != 1 {
+		return usageError(&cancelHelp, o)
+	}
+	id := fs.Arg(0)
+	c, err := FromEnv()
+	if err != nil {
+		o.say("%v", err)
+		return ExitUsage
+	}
+	resp, err := c.Cancel(context.Background(), id)
+	var he *HTTPError
+	switch {
+	case err == nil:
+		o.say("canceled: request %s was withdrawn", id)
+		return 0
+	case errors.As(err, &he) && he.Status == 409:
+		o.say("%s: request %s is no longer pending", resp.Status, id)
+		return 1
+	case errors.As(err, &he):
+		o.say("%s", he.Message)
+		return ExitUsage
+	}
+	o.say("unreachable: %v", err)
+	return ExitUnreachable
+}
+
+// parseInterspersed parses flags that may come before or after positional
+// arguments.
+func parseInterspersed(fs *flag.FlagSet, args []string) error {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	return fs.Parse(positional)
+}

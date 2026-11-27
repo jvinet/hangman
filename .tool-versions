@@ -1,0 +1,5 @@
+# hangman tool versions managed by asdf
+# See https://asdf-vm.com for usage
+
+# Go compiler — keep in sync with go.mod
+golang 1.27.4

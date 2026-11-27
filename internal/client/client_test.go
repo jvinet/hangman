@@ -1,0 +1,163 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jvinet/hangman/internal/protocol"
+)
+
+func intp(n int) *int { return &n }
+
+func strp(s string) *string { return &s }
+
+func completed(code *int, signal string) protocol.Response {
+	r := protocol.Response{Status: protocol.StatusCompleted, Signal: signal, Stdout: strp("out\n"), Stderr: strp("err\n")}
+	r.SetRetcode(code)
+	return r
+}
+
+func TestExitCodes(t *testing.T) {
+	cases := []struct {
+		name string
+		resp protocol.Response
+		want int
+	}{
+		{"exit 0", completed(intp(0), ""), 0},
+		{"exit 3", completed(intp(3), ""), 3},
+		{"SIGKILL", completed(nil, "SIGKILL"), 137},
+		{"SIGTERM", completed(nil, "SIGTERM"), 143},
+		{"denied", protocol.Response{Status: protocol.StatusDenied, Reason: "no"}, ExitDenied},
+		{"refused", protocol.Response{Status: protocol.StatusRefused}, ExitUsage},
+		{"failed", protocol.Response{Status: protocol.StatusFailed}, ExitFailed},
+		{"expired", protocol.Response{Status: protocol.StatusExpired}, ExitPending},
+		{"canceled", protocol.Response{Status: protocol.StatusCanceled}, ExitPending},
+		{"pending", protocol.Response{Status: protocol.StatusPending}, ExitPending},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := exitCode(&tc.resp); got != tc.want {
+				t.Fatalf("exit code %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinishOutput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	r := completed(intp(127), "")
+	r.Redactions = []protocol.Redaction{{Stream: "stdout", Rule: "eks-token", Count: 2}}
+	code := finish(&r, false, IO{Stdout: &stdout, Stderr: &stderr})
+	if code != 127 || stdout.String() != "out\n" {
+		t.Fatalf("code %d stdout %q", code, stdout.String())
+	}
+	for _, want := range []string{"err\n", "hangman: redacted: eks-token in stdout (2)", "see hangman tools"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// fakeBroker answers a submit with pending, then each wait with the next
+// response in turn.
+func fakeBroker(t *testing.T, submitStatus int, submitBody any, waits ...protocol.Response) (*Client, *[]string) {
+	t.Helper()
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(submitStatus)
+			_ = json.NewEncoder(w).Encode(submitBody)
+		case http.MethodDelete:
+			_ = json.NewEncoder(w).Encode(protocol.Response{Status: protocol.StatusCanceled})
+		default:
+			next := waits[0]
+			if len(waits) > 1 {
+				waits = waits[1:]
+			}
+			_ = json.NewEncoder(w).Encode(next)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, &calls
+}
+
+func runAgainst(t *testing.T, c *Client, wait time.Duration) (int, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	opts := &runOpts{description: "d", wait: wait}
+	req, err := buildRequest(opts, []string{"ls"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := submitAndWait(context.Background(), c, &req, opts, IO{Stdout: &stdout, Stderr: &stderr})
+	return code, stderr.String()
+}
+
+func TestRunFlow(t *testing.T) {
+	pending := protocol.Response{ID: "x", Status: protocol.StatusPending, Code: "K7QX"}
+	c, calls := fakeBroker(t, http.StatusAccepted, pending, pending, completed(intp(0), ""))
+	code, stderr := runAgainst(t, c, time.Minute)
+	if code != 0 || !strings.Contains(stderr, "submitted K7QX") {
+		t.Fatalf("code %d stderr %q", code, stderr)
+	}
+	if len(*calls) != 3 {
+		t.Fatalf("calls = %v", *calls)
+	}
+	refused := protocol.Response{ID: "x", Status: protocol.StatusRefused, Reason: "kubectl2 is not on PATH"}
+	c, _ = fakeBroker(t, http.StatusUnprocessableEntity, refused)
+	if code, stderr := runAgainst(t, c, time.Minute); code != ExitUsage || !strings.Contains(stderr, "refused: kubectl2") {
+		t.Fatalf("refused: code %d stderr %q", code, stderr)
+	}
+	c, _ = fakeBroker(t, http.StatusForbidden, protocol.ErrorBody{Error: "not on the allowlist"})
+	if code, _ := runAgainst(t, c, time.Minute); code != ExitUnreachable {
+		t.Fatalf("forbidden: code %d", code)
+	}
+	c, _ = fakeBroker(t, http.StatusAccepted, pending, pending)
+	if code, stderr := runAgainst(t, c, 0); code != ExitPending || !strings.Contains(stderr, "hangman wait x") {
+		t.Fatalf("still pending: code %d stderr %q", code, stderr)
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	c, err := New(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr := runAgainst(t, c, time.Second); code != ExitUnreachable || !strings.Contains(stderr, "unreachable") {
+		t.Fatalf("code %d stderr %q", code, stderr)
+	}
+}
+
+func TestBuildRequest(t *testing.T) {
+	if _, err := buildRequest(&runOpts{description: "d", bash: "-"}, []string{"ls"}, strings.NewReader("x")); err == nil {
+		t.Fatal("accepted both argv and --bash")
+	}
+	req, err := buildRequest(
+		&runOpts{description: "d", bash: "-", timeout: 1500 * time.Millisecond},
+		nil,
+		strings.NewReader("echo hi\n"),
+	)
+	if err != nil || req.Kind != protocol.KindBash || req.Script != "echo hi\n" || req.TimeoutSec != 2 ||
+		!protocol.ValidID(req.ID) {
+		t.Fatalf("req = %+v, err %v", req, err)
+	}
+	if _, err := buildRequest(&runOpts{bash: "-"}, nil, strings.NewReader("x")); err == nil {
+		t.Fatal("accepted a request with no description")
+	}
+}
