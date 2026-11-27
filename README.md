@@ -30,6 +30,7 @@ AI agent to help de-obfuscate and understand the true nature of the agents'
 requests.
 
 ![Hangman](docs/hangman1.png)
+
 ![Hangman](docs/hangman2.png)
 
 ## Introduction
