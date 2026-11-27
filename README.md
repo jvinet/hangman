@@ -1,5 +1,39 @@
 # hangman
 
+## Front Matter
+
+Sometimes you might be tempted to allow your agent to access one of your remote
+environments. Maybe even prod.
+
+You can trust the harness's protections, but that doesn't feel good enough.
+
+1. The harness is probably running under the same user that has your environment
+   access tokens, so if it can find a way around the harness safeguards, it has
+   free reign.
+2. Each harness is different, and so are their safeguards. If you do decide you
+   trust one, you might now feel locked-in to that particular harness.
+
+Hangman tries to solve this. Here's the idea, in few words:
+
+- You run two VMs on your host: `vm-dev` and `vm-ops`.
+- You do all agentic dev work in `vm-dev`. It has no access tokens to remote
+  environments.
+- You interact with remote envs in `vm-ops`. It has the access tokens and runs
+  Hangman.
+- When agents on `vm-dev` want to interact with a remote env, they make requests
+  to Hangman.
+- The human operator reviews and approves these execution requests.
+- All this stuff goes into a DB for later auditing/analysis if desired.
+
+It's laborious to review AI-generated scripts, so Hangman can optionally use an
+AI agent to help de-obfuscate and understand the true nature of the agents'
+requests.
+
+![Hangman](docs/hangman1.png)
+![Hangman](docs/hangman2.png)
+
+## Introduction
+
 An execution broker for AI agents. Agents work in `vm-dev`, which holds no
 credentials for protected environments. When an agent needs a command run
 against one, it runs `hangman run`, which sends the request to the broker in
