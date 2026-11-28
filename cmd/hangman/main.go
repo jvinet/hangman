@@ -76,6 +76,8 @@ func run(args []string) int {
 		return sandbox.HelperMain(os.Stdin, os.Stdout)
 	case "shim":
 		return sandbox.ShimMain(rest)
+	case "guard":
+		return client.GuardMain(rest)
 	case "version", "--version":
 		fmt.Printf("hangman %s (%s)\n", version, commit)
 		return 0

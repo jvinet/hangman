@@ -25,9 +25,10 @@
 # nothing executable: then nothing is routed.
 #
 # hax stops a command with SIGTERM, on Esc and when a task is killed, and the
-# client withdraws a pending request then. But it sends SIGKILL to the tasks
-# of a conversation it leaves, so a request pending in one stays pending: the
-# README's "hax" section has the details.
+# client withdraws a pending request then. It sends SIGKILL to the tasks of a
+# conversation it leaves, and on Esc when bash.timeout_grace is 0; the
+# client's guard withdraws the request then. The README's "hax" section has
+# the details.
 #
 # Environment:
 #   HANGMAN_BIN            the hangman binary (default: hangman on PATH)

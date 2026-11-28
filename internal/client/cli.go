@@ -112,7 +112,13 @@ func Run(args []string, o IO) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return submitAndWait(ctx, c, &req, &opts, o)
+	// The guard starts before the submit, so no request of this client's
+	// goes unguarded, and stands down only on a return: a client that
+	// panics leaves the request to it, as one killed does.
+	g := startGuard(c, req.ID, o)
+	code := submitAndWait(ctx, c, &req, &opts, o, g)
+	g.done()
+	return code
 }
 
 func buildRequest(opts *runOpts, argv []string, stdin io.Reader) (protocol.Request, error) {
@@ -196,7 +202,7 @@ func session() *protocol.Session {
 	return s
 }
 
-func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *runOpts, o IO) int {
+func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *runOpts, o IO, g *guard) int {
 	body, err := json.Marshal(req)
 	if err != nil {
 		o.say("failed: %v", err)
@@ -210,7 +216,7 @@ func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *
 		return finish(&resp, opts.json, o)
 	}
 	o.say("submitted %s (request %s); waiting for the operator's approval", resp.Code, resp.ID)
-	n := newNotifier(c.notify, resp.ID)
+	n := newNotifier(c.notify, resp.ID, g)
 	n.observe(&resp)
 	return follow(ctx, c, resp, opts.wait, opts.json, o, n)
 }

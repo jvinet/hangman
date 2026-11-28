@@ -16,7 +16,7 @@ is the protection; review is the control.
 
 | Package    | Runs in                  | Does                                                                                                     |
 | ---------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `client`   | vm-dev                   | `hangman run/wait/cancel/tools`: builds the request, submits it, long-polls, maps outcomes to exit codes, runs the notify command; `hangman route` |
+| `client`   | vm-dev                   | `hangman run/wait/cancel/tools`: builds the request, submits it, long-polls, maps outcomes to exit codes, runs the notify command, starts the guard (`hangman guard`); `hangman route` |
 | `route`    | vm-dev                   | The routing rules from `client.toml`, and the decision: local, hangman or blocked                        |
 | `protocol` | both                     | The wire types, UUIDv7 ids, and every check that needs no configuration                                  |
 | `broker`   | vm-ops, operator account | The state machine, TTLs, approve/deny/kill, the exec preflight, the HTTP API and allowlist               |
@@ -31,8 +31,8 @@ is the protection; review is the control.
 | `manifest` | vm-ops                   | The tool manifest: probes, text rendering, lookups                                                       |
 | `sandbox`  | vm-ops, as `ops`         | The helper (`hangman helper`) and the in-unit shim (`hangman shim`)                                      |
 
-One binary serves every role: the client, `hangman serve`, the helper and the
-shim. `integrations/pi/hangman.ts` is a Pi extension that uses `hangman route`,
+One binary serves every role: the client and its guard, `hangman serve`, the
+helper and the shim. `integrations/pi/hangman.ts` is a Pi extension that uses `hangman route`,
 `integrations/claude-code/hangman-hook.sh` is a Claude Code hook that does, and
 so does `integrations/hax/hangman-bash`, the shell hax runs bash commands in.
 
@@ -84,6 +84,7 @@ The Claude Code hook's choices answer what Claude Code 2.1.331 does:
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | A Bash command that reaches its timeout is moved to the background, with no signal, and Claude is told when it finishes                                                                                                                | Bash commands get `HANGMAN_WAIT=15m` from the settings' `env`, as under Pi                                 |
 | Esc, and stopping a background task, send SIGTERM to the command and every process it started, and SIGKILL 1.5s later. Driven in tmux against a fake broker, Esc on a pending `hangman run` brought the withdrawal 73 ms after the key | No gentler stop is needed: the client withdraws on SIGTERM                                                 |
+| In 2.1.332, Esc on a `!` command killed a process the command had started in a session of its own: it signals every process it finds below the command by parent pid, in any session                                                   | The client's guard starts through a launcher that exits at once, so it is never below the command          |
 | A PreToolUse hook that can't start lets the call through. With the script missing, `"onFailure": "block"` blocked the call, and the control without it ran the command                                                                 | The hook is registered with `onFailure: block`, and denies by itself whenever `hangman route` can't decide |
 | With the matcher `Bash\|Monitor\|WebFetch`, the hook gets Monitor and WebFetch calls with their own input; a Monitor WebSocket watch and a WebFetch fetch from vm-dev                                                                  | Their URL is routed as `curl URL`                                                                          |
 | A deny's reason reaches the model as the tool's error, after `PreToolUse:Bash hook error:`                                                                                                                                             | The reason is hangman's, unchanged                                                                         |
@@ -103,8 +104,8 @@ The hax shell's choices answer what hax 0.7.0 does:
 | A command's output and exit status reach the model as the tool result, the status as `[exit N]`                                                                                                                                                                                                                              | A command that isn't run prints hangman's reason, unchanged, and exits 126                                                                                                                                                                                     |
 | A `bash.shell` that names nothing executable gets one warning on stderr, and hax runs its own bash: the test's kubectl ran, and the prompt's Environment section named `/usr/bin/bash` as the shell. A `~` in `bash.shell` is taken literally, with the same result                                                          | The shell can't close this. `make install` puts it outside the checkout, so a checkout on another commit can't turn routing off; the README says to name it by its full path, and the skill has the agent warn when the shell named there isn't `hangman-bash` |
 | A command that reaches `bash.timeout` (120s) is moved to the background as a task, and the model is told when it finishes                                                                                                                                                                                                    | Commands get `HANGMAN_WAIT=15m` from the shell, as under Claude Code                                                                                                                                                                                           |
-| Esc Esc (SIGINT or SIGTERM in one-shot mode), `task_wait`'s kill and `/tasks kill` send SIGTERM to the command's process group, and SIGKILL `bash.timeout_grace` (2s) later. Against a fake broker, the withdrawal came about 1 ms after SIGINT in one-shot mode, and 55 ms after the second Esc in the REPL, driven in tmux | No gentler stop is needed: the client withdraws on SIGTERM                                                                                                                                                                                                     |
-| Leaving a conversation (the end of a one-shot run, quitting, `/new`, `/resume`) sends SIGKILL to every task still running, with no SIGTERM. A request pending in one got no withdrawal, in one-shot mode and after `/new` in the REPL                                                                                        | Not covered: the README says so, the skill tells the agent not to end a one-shot run with a task running, and a test pins it                                                                                                                                   |
+| Esc Esc (SIGINT or SIGTERM in one-shot mode), `task_wait`'s kill and `/tasks kill` send SIGTERM to the command's process group, and SIGKILL `bash.timeout_grace` (2s) later. Against a fake broker, the withdrawal came about 1 ms after SIGINT in one-shot mode, and 55 ms after the second Esc in the REPL, driven in tmux | No gentler stop is needed: the client withdraws on SIGTERM. With `bash.timeout_grace` 0, SIGKILL comes at once, and the client's guard withdraws it                                                                                                            |
+| Leaving a conversation (the end of a one-shot run, quitting, `/new`, `/resume`) sends SIGKILL to every task still running, with no SIGTERM. A request pending in one got no withdrawal, in one-shot mode and after `/new` in the REPL                                                                                        | The client's guard withdraws it, 0.4 to 2.1 ms after hax exited in one-shot mode; the test that pinned the gap checks the withdrawal now                                                                                                                       |
 | With `SHELLOPTS` exported, a `set -u` in a shell that then execs bash reached the command's bash (bash 5.3)                                                                                                                                                                                                                  | `hangman-bash` sets no shell options, and execs bash named `bash`, so `$0` reads as it does under hax's own bash                                                                                                                                               |
 | The bash tool exports `AI_AGENT=hax`, and no session id                                                                                                                                                                                                                                                                      | The shell sets `HANGMAN_HARNESS=hax`                                                                                                                                                                                                                           |
 | A preset replaces `system_prompt_append`. A skill's description is in every session's prompt, and the model reads its `SKILL.md` when a task matches; `--bare` and `no_skills` leave skills out                                                                                                                              | The agent's guidance is a skill. It can't carry the live rules, so it has the agent run `hangman route --rules` and `hangman tools`                                                                                                                            |
@@ -129,6 +130,8 @@ couldn't show.
   is pending, and nothing for a request already finished.
 - **An interrupt runs `end` before the withdrawal**, which may take its full
   10 s. Claude Code sends SIGKILL 1.5 s after SIGTERM.
+- **A killed client's `end` comes from its guard** (next section), with the
+  client's pid.
 - **It can't disturb the request.** It runs with no shell, to completion
   before the client goes on (so an `end` never overtakes its `wait`), for at
   most 5 s, with its stdin, stdout and stderr on the null device. A failure is
@@ -139,6 +142,62 @@ couldn't show.
   vm-dev.
 - `route.Parse` declares `notify`, so a client config with one still routes,
   and a misspelled one is still refused.
+
+## The client's guard
+
+A client killed outright can't withdraw its request, and every harness kills
+outright somewhere: Pi's bash tool on Esc or a timeout, hax when it leaves a
+conversation (and on Esc with `bash.timeout_grace` 0), and Claude Code 1.5 s
+after SIGTERM, which the client's own withdrawal can outlast. Such a request
+stayed pending, with nobody waiting for it, until the operator decided it or
+it expired. So `hangman run` and `hangman wait` start a guard
+(`internal/client/guard.go`) before they submit, which withdraws the request
+when the client dies without saying it is done.
+
+- **The client says when it is done; a death says nothing.** The guard holds
+  the read end of a pipe whose write end only the client has. The client
+  writes `d` when it stops on its own terms (a decision, `--wait` passing, the
+  broker out of reach, its own withdrawal), on the return from `Run` or
+  `Wait` and not in a defer, so a panic leaves the request to the guard as a
+  kill does. EOF without `d` means the client is gone, however it died.
+- **It outlives whatever kills the client.** In a session of its own, nothing
+  sent to the command's process group reaches it (hax, Pi). Claude Code
+  2.1.332 goes further: before it signals a command, it lists every process
+  (`ps -A -o pid= -o ppid= -o pgid=`) and signals each one it finds below the
+  command by parent pid, whatever its session. Driven in tmux, Esc on a `!`
+  command killed a child the command had started under `setsid`. So the
+  client runs a launcher, `hangman guard`, and waits for it; the launcher
+  starts the guard, `hangman guard --watch`, and exits, which leaves the guard
+  to init before the client submits. The launcher took 5 ms.
+- **It holds nothing a harness waits on.** hax and Claude Code read a
+  command's output until EOF, so a guard holding the pipe would hold the tool
+  call open. Its stdin, stdout and stderr are the null device, and the
+  launcher marks every descriptor above the pipe close-on-exec: a harness may
+  leave descriptors open in its commands, and the client passes those on.
+- **It starts before the submit.** The client picks the request's id, so the
+  guard has it before the broker does. A client killed with its submit on the
+  way can have its request reach the broker after the guard's first try, so
+  the guard tries again on a 404, as on a network error or a 5xx, for 10 s at
+  most, the client's own withdrawal deadline. A 409 (already decided) ends
+  it, and so does any other 4xx.
+- **It runs the notify command's `end` when the client's wait was open.** The
+  client writes `w` before it runs `wait`, and `e` after its `end` has run, so
+  a client killed during either gets its end from the guard. That end can
+  repeat one the client was killed while running, but none is missed. The
+  guard gives it the client's `HANGMAN_PID`, and the code and status from the
+  broker's answer to the withdrawal: `canceled`, the status the request had
+  moved to, or `pending`, with no code, when the broker never answered.
+- **Measured.** Under hax 0.7.0 in one-shot mode, the guard's withdrawal
+  reached the broker 0.4 to 2.1 ms after hax exited at the end of the run, and
+  4 to 5 ms after hax exited on SIGINT with `bash.timeout_grace` 0. Under
+  Claude Code, with a broker that held the client's own withdrawal, the
+  guard's came 1.57 s after Esc, once SIGKILL had killed the client. With the
+  client from before the guard, neither harness got a withdrawal.
+- **What it doesn't cover.** A kill of the whole cgroup (systemd's
+  `KillMode=control-group`) takes the guard too, as does a kill aimed at it.
+  The broker can't tell its withdrawal from the client's own: both read
+  `canceled by the client`, and telling them apart would take a protocol
+  change.
 
 ## Execution
 

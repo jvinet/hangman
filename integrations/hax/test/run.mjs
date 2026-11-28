@@ -395,8 +395,15 @@ function mockScript(steps) {
 	return `${turns.join("\nend-turn\n")}\nend-turn\n`;
 }
 
-/** Runs hax in one-shot mode, with the mock provider making STEPS. */
-async function runHax({ name, steps, config = rules, settings = { bash: { shell } }, env: extra = {}, during }) {
+/** Resolves to what P resolves to, or to false once MS have passed. */
+function settle(p, ms = CASE_DEADLINE_MS) {
+	let timer;
+	return Promise.race([p, new Promise((r) => (timer = setTimeout(r, ms, false)))]).finally(() => clearTimeout(timer));
+}
+
+/** Runs hax in one-shot mode, with the mock provider making STEPS. DURING
+ * runs while hax does; AFTER, once hax has exited, before the broker closes. */
+async function runHax({ name, steps, config = rules, settings = { bash: { shell } }, env: extra = {}, during, after }) {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hangman-hax-test-"));
 	const work = path.join(tmp, "work");
 	fs.mkdirSync(work);
@@ -452,6 +459,7 @@ async function runHax({ name, steps, config = rules, settings = { bash: { shell 
 			return exited;
 		})();
 		const exit = await Promise.race([work, deadline]);
+		if (after) await settle(after({ broker }));
 		const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "");
 		return {
 			exit,
@@ -473,6 +481,10 @@ async function runHax({ name, steps, config = rules, settings = { bash: { shell 
 
 const pendingRun = "hangman run -d 'e2e test' -- kubectl --context prod get pods";
 const sawLongPoll = (calls) => calls.includes("GET /v1/requests/ID");
+const sawWithdrawal = (calls) => calls.includes("DELETE /v1/requests/ID");
+// A client killed outright withdraws nothing itself: its guard does, after
+// hax has exited.
+const awaitWithdrawal = ({ broker }) => broker.until(sawWithdrawal);
 const interruptAfterLongPoll = async ({ broker, hax }) => {
 	await broker.until(sawLongPoll);
 	hax.kill("SIGINT");
@@ -529,26 +541,28 @@ const haxCases = [
 		],
 	},
 	{
-		// hax kills the tasks of a conversation it leaves with SIGKILL, at the
-		// end of a one-shot run and on quit, /new and /resume. When this case
-		// fails, hax stops them gently now: update the README and the design doc.
-		name: "not covered: a task still running when hax leaves the conversation is killed outright, and its request stays pending",
+		// hax kills the tasks of a conversation it leaves with SIGKILL alone,
+		// at the end of a one-shot run and on quit, /new and /resume, so the
+		// client can't withdraw its request: the withdrawal is its guard's.
+		name: "a task still running when hax leaves the conversation is killed outright, and the client's guard withdraws its request",
 		steps: [{ command: pendingRun, timeout_seconds: 1 }, awaitLongPoll, "done"],
+		after: awaitWithdrawal,
 		check: (r) => [
 			[r.results[0]?.includes("[detached as task"), `the call moved to the background: ${r.results[0]}`],
 			[r.calls.includes("GET /v1/requests/ID"), `the request was pending: ${r.calls}`],
-			[!r.calls.includes("DELETE /v1/requests/ID"), `no withdrawal reached the broker: ${r.calls}`],
-			[r.result.outcome === "complete", `outcome: ${r.result.outcome}`],
+			[r.result.outcome === "complete" && r.exit.code === 0, `outcome ${r.result.outcome}, exit ${r.exit.code}`],
+			[sawWithdrawal(r.calls), `the guard's withdrawal reached the broker: ${r.calls}`],
 		],
 	},
 	{
-		name: "control: with bash.timeout_grace 0, hax sends SIGKILL at once, and the request stays pending",
+		name: "with bash.timeout_grace 0, hax sends SIGKILL at once, and the client's guard withdraws the request",
 		steps: [{ command: pendingRun }, "done"],
 		env: { HAX_BASH_TIMEOUT_GRACE: "0" },
 		during: interruptAfterLongPoll,
+		after: awaitWithdrawal,
 		check: (r) => [
 			[r.calls.includes("POST /v1/requests"), `the request was submitted: ${r.calls}`],
-			[!r.calls.includes("DELETE /v1/requests/ID"), `no withdrawal reached the broker: ${r.calls}`],
+			[sawWithdrawal(r.calls), `the guard's withdrawal reached the broker: ${r.calls}`],
 		],
 	},
 	{
