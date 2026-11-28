@@ -21,10 +21,11 @@ build: ## Build the binary to dist/hangman
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY) ./cmd/$(BINARY)
 
 .PHONY: install
-install: build ## Install the client to ~/.local/bin (vm-dev)
+install: build ## Install the client and hax's shell to ~/.local/bin (vm-dev)
 	@mkdir -p $(INSTALL_DIR)
 	cp dist/$(BINARY) $(INSTALL_DIR)/$(BINARY)
-	@echo "Installed: $(INSTALL_DIR)/$(BINARY)"
+	cp integrations/hax/hangman-bash $(INSTALL_DIR)/hangman-bash
+	@echo "Installed: $(INSTALL_DIR)/$(BINARY), $(INSTALL_DIR)/hangman-bash"
 
 .PHONY: test
 test: ## Run tests with the race detector
@@ -41,6 +42,10 @@ test-pi: build ## Test the Pi extension end to end in a real Pi (needs pi on PAT
 .PHONY: test-claude-code
 test-claude-code: build ## Test the Claude Code hook on the JSON Claude Code sends it (needs jq)
 	bash integrations/claude-code/test/run.sh
+
+.PHONY: test-hax
+test-hax: build ## Test hax's shell, then a real hax with its mock provider (needs hax and jq)
+	node integrations/hax/test/run.mjs
 
 .PHONY: fmt
 fmt: ## Format code (gofumpt, gci, golines via golangci-lint)

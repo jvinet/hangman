@@ -3,7 +3,7 @@
 **Status:** Alpha, built 2026-11-20 from the v1 spec. AI vetting was added on
 2026-11-24 (see *AI vetting*). Access leases, Tailscale identity and an MCP
 adapter are post-v1 and not built.
-**Code:** `cmd/hangman`, `internal/`, `integrations/pi/`, `integrations/claude-code/`
+**Code:** `cmd/hangman`, `internal/`, `integrations/pi/`, `integrations/claude-code/`, `integrations/hax/`
 
 ## Purpose
 
@@ -33,7 +33,8 @@ is the protection; review is the control.
 
 One binary serves every role: the client, `hangman serve`, the helper and the
 shim. `integrations/pi/hangman.ts` is a Pi extension that uses `hangman route`,
-and `integrations/claude-code/hangman-hook.sh` is a Claude Code hook that does.
+`integrations/claude-code/hangman-hook.sh` is a Claude Code hook that does, and
+so does `integrations/hax/hangman-bash`, the shell hax runs bash commands in.
 
 ## Routing
 
@@ -63,7 +64,7 @@ match decides, and a command goes through hangman if anything in it does.
 | A guard that matched anywhere in a command denied commit messages that only mentioned a blocked command                                                      | Hosts are read only from curl, wget and other HTTP clients, not from every argument                                        |
 | `pulumi up --stack production` and `terraform -chdir=terraform/production apply` name their environment in an argument                                      | A `program` rule matches a program's arguments, written as one line, so position counts                                   |
 | A `[route.require]` header after `[[route]]` attaches to the last rule in TOML                                                                               | Rules are `[[route.rule]]`                                                                                                 |
-| A misspelled key decoded to nothing, which routes nothing and looks like working                                                                             | Unknown settings are an error; `hangman route` exits 64, and the Pi extension and the Claude Code hook block every call   |
+| A misspelled key decoded to nothing, which routes nothing and looks like working                                                                             | Unknown settings are an error; `hangman route` exits 64, and every integration blocks every call                          |
 | `bash <<'EOF'` ran a script the analyzer never parsed                                                                                                        | A heredoc or here-string a shell or python reads as its script is parsed, in the review too                                |
 | A heredoc reached the analyzer unquoted like a word: in `python3 - <<'EOF'`, a `\n` arrived as `n`                                                           | Read as bash gives it: as is after a quoted delimiter, else `\\`, `\$`, `` \` `` and newline unquote; `<<-` drops tabs     |
 
@@ -93,6 +94,20 @@ for Monitor commands, but not for a WebSocket watch, and hook output over
 10,000 characters is replaced by a file path and a 2,000-character preview.
 So the SessionStart section leaves out `hangman tools` when it would pass
 9,000 characters.
+
+The hax shell's choices answer what hax 0.7.0 does:
+
+| Measured (hax 0.7.0)                                                                                                                                                                                                                                                                                                         | So                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| hax has no hook for a tool call. It runs every bash command as `SHELL -c COMMAND`, with the shell from `bash.shell`, in a session of its own, stdin on `/dev/null`, stdout and stderr on one pipe. With `bash.shell` set in `config.json`, the mock provider's commands ran through it                                       | The integration is a shell: `hangman-bash` asks `hangman route`, then execs bash with the command, or doesn't run it                                                                                                                                           |
+| A command's output and exit status reach the model as the tool result, the status as `[exit N]`                                                                                                                                                                                                                              | A command that isn't run prints hangman's reason, unchanged, and exits 126                                                                                                                                                                                     |
+| A `bash.shell` that names nothing executable gets one warning on stderr, and hax runs its own bash: the test's kubectl ran, and the prompt's Environment section named `/usr/bin/bash` as the shell. A `~` in `bash.shell` is taken literally, with the same result                                                          | The shell can't close this. `make install` puts it outside the checkout, so a checkout on another commit can't turn routing off; the README says to name it by its full path, and the skill has the agent warn when the shell named there isn't `hangman-bash` |
+| A command that reaches `bash.timeout` (120s) is moved to the background as a task, and the model is told when it finishes                                                                                                                                                                                                    | Commands get `HANGMAN_WAIT=15m` from the shell, as under Claude Code                                                                                                                                                                                           |
+| Esc Esc (SIGINT or SIGTERM in one-shot mode), `task_wait`'s kill and `/tasks kill` send SIGTERM to the command's process group, and SIGKILL `bash.timeout_grace` (2s) later. Against a fake broker, the withdrawal came about 1 ms after SIGINT in one-shot mode, and 55 ms after the second Esc in the REPL, driven in tmux | No gentler stop is needed: the client withdraws on SIGTERM                                                                                                                                                                                                     |
+| Leaving a conversation (the end of a one-shot run, quitting, `/new`, `/resume`) sends SIGKILL to every task still running, with no SIGTERM. A request pending in one got no withdrawal, in one-shot mode and after `/new` in the REPL                                                                                        | Not covered: the README says so, the skill tells the agent not to end a one-shot run with a task running, and a test pins it                                                                                                                                   |
+| With `SHELLOPTS` exported, a `set -u` in a shell that then execs bash reached the command's bash (bash 5.3)                                                                                                                                                                                                                  | `hangman-bash` sets no shell options, and execs bash named `bash`, so `$0` reads as it does under hax's own bash                                                                                                                                               |
+| The bash tool exports `AI_AGENT=hax`, and no session id                                                                                                                                                                                                                                                                      | The shell sets `HANGMAN_HARNESS=hax`                                                                                                                                                                                                                           |
+| A preset replaces `system_prompt_append`. A skill's description is in every session's prompt, and the model reads its `SKILL.md` when a task matches; `--bare` and `no_skills` leave skills out                                                                                                                              | The agent's guidance is a skill. It can't carry the live rules, so it has the agent run `hangman route --rules` and `hangman tools`                                                                                                                            |
 
 ## The notify command
 

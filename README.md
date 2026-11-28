@@ -97,13 +97,13 @@ signal. `--json` prints the whole response instead.
 Install in vm-dev:
 
 ```sh
-make install                       # builds dist/hangman, copies it to ~/.local/bin
+make install                       # builds dist/hangman, copies it and hax's shell to ~/.local/bin
 mkdir -p ~/.config/hangman
 echo 'url = "http://100.64.0.1:7700"' > ~/.config/hangman/client.toml   # or set HANGMAN_URL
 hangman tools                      # checks the connection and shows the toolset
 ```
 
-Under Pi and Claude Code, the integrations in
+Under Pi, Claude Code and hax, the integrations in
 [Routing](#routing-what-runs-here-and-what-goes-to-vm-ops) tell agents about
 hangman. For another harness, say it in their instructions file (`AGENTS.md` in
 vm-dev): which commands go through `hangman run`, and to run `hangman tools`
@@ -138,8 +138,9 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
   agent.
 - **Install the client that knows `notify` before you add the line.** An older
   client refuses a setting it doesn't know (`unknown setting notify`, exit 64),
-  so `hangman route --test` fails, and the Claude Code hook and the Pi
-  extension block every command until the line goes or the client is updated.
+  so `hangman route --test` fails, and the Claude Code hook, the Pi extension
+  and hax's shell block every command until the line goes or the client is
+  updated.
 
 ## Routing: what runs here and what goes to vm-ops
 
@@ -291,6 +292,75 @@ Merge this into the `env` and `hooks` already there:
 
 `HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on `PATH`. The
 hook needs `jq`.
+
+### hax
+
+hax has no hooks. It runs every bash command as `SHELL -c COMMAND`, with the
+shell named by its `bash.shell` setting, so the integration is a shell,
+[integrations/hax/hangman-bash](integrations/hax/hangman-bash), and a skill that
+tells the agent about hangman,
+[integrations/hax/skill](integrations/hax/skill/SKILL.md). Set both up in your
+own hax config, so they apply in every project and for you alone.
+`make install` puts the shell beside the client, in `~/.local/bin`; name it in
+`~/.config/hax/config.json` by its full path, since hax doesn't expand `~`
+there:
+
+```json
+{ "bash": { "shell": "/home/you/.local/bin/hangman-bash" } }
+```
+
+and link the skill:
+
+```sh
+mkdir -p ~/.config/hax/skills
+ln -s /path/to/hangman/integrations/hax/skill ~/.config/hax/skills/hangman
+```
+
+- Every bash command goes through `hangman route` before bash sees it. A
+  local one runs in bash, unchanged. One bound for vm-ops doesn't run: the
+  agent gets hangman's reason, and exit status 126.
+- It fails closed: when `hangman route --test` fails, or `hangman route` can't
+  decide, no command runs, and the agent is told why. The tests run before
+  every command, so a fixed config works at once.
+- **hax fails open when the shell is missing.** If `bash.shell` names nothing
+  executable, hax prints `bash.shell: '...' not found or not executable; using
+  default` once, at startup, and runs its own bash: nothing is routed.
+  `HAX_BASH_SHELL`, when set, overrides `config.json`. That is why the shell is
+  installed, not named in the checkout: a checkout that moves, or is on a
+  commit without the file, would turn routing off. Run `make install` again
+  when the shell changes. The agent sees the shell under Environment in its
+  prompt, and the skill tells it to warn you when that isn't `hangman-bash`. A
+  skill link that leads nowhere only leaves the skill out.
+- A command that reaches hax's bash timeout (2 minutes) is moved to the
+  background as a task, and the agent is told when it finishes. So, as under
+  Claude Code, commands get `HANGMAN_WAIT=15m`, unless it is set. With
+  `no_tasks` on, a timeout stops the command instead: set `HANGMAN_WAIT` under
+  `bash.timeout` then.
+- Esc Esc, and killing a task (`task_wait`'s kill, `/tasks kill`), send SIGTERM
+  to the whole command and SIGKILL `bash.timeout_grace` (2 seconds) later. The
+  client withdraws a pending request on SIGTERM, so no gentler stop is needed.
+  A `bash.timeout_grace` of 0 sends SIGKILL at once, which leaves the request
+  pending.
+- **Leaving a conversation kills its tasks outright.** At the end of a
+  one-shot run (`hax -p`), and on quitting, `/new` and `/resume`, hax sends
+  SIGKILL to every task still running and says
+  `stopping N running background tasks`. A `hangman run` waiting in one can't
+  withdraw its request, which stays pending in the console with nobody
+  waiting for the result. Kill the task first (`/tasks kill`), or deny the
+  request. The skill tells the agent not to end a one-shot run with one
+  running.
+- The skill's description is in every session's prompt, and the agent reads
+  the rest when it needs a protected environment. hax has no place for the
+  live rules that the Claude Code hook and the Pi extension add, so the skill
+  has the agent run `hangman route --rules` and `hangman tools` itself.
+  `--bare` and `no_skills` leave the skill out; routing still applies.
+- Commands get `HANGMAN_HARNESS=hax`, so the console labels their requests
+  hax. hax exports no session id.
+- A subagent (`hax -p`, started by the agent) reads the same config, so its
+  commands are routed too.
+
+`HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on `PATH`. The
+shell needs `jq` and GNU `timeout`.
 
 ## The operator: the broker in vm-ops
 
@@ -704,6 +774,7 @@ make test           # unit tests, with the race detector
 make test-systemd   # also runs real units in your systemd user manager
 make test-pi        # the Pi extension in a real Pi (needs pi on PATH)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
+make test-hax       # hax's shell, then a real hax (needs hax on PATH)
 make lint           # golangci-lint, with .golangci.yml
 ```
 
@@ -790,6 +861,30 @@ broker's own account (`run_as = ""`, for testing only):
   was moved to the background and got no signal. In an interactive session
   driven in tmux, Esc on a pending `hangman run` against a fake broker withdrew
   the request 73 ms after the key, and SIGKILL came 1.5 seconds after SIGTERM.
+- hax's shell, run the way hax runs it, with a test config and a stub hangman
+  (`make test-hax`): a local command runs in bash, which gets it byte for byte
+  and gives its own output, exit status and `$0`, with no shell option of the
+  shell's own, even with `SHELLOPTS` exported; a command naming a vm-ops
+  context or host, or a heredoc fed to bash that does, doesn't run, and the
+  agent gets hangman's reason, unchanged, with exit 126; rules that fail their
+  tests, an unreadable config, a missing hangman or jq, output that isn't a
+  decision and a `hangman route` that hangs each stop the command; and a stop
+  while `hangman route` runs ends it too.
+- hax 0.7.0 with the shell and the skill set up as above, in one-shot mode,
+  with its mock provider making the calls and a fake broker (`make test-hax`):
+  a command bound for vm-ops reached the model as hangman's reason, and
+  kubectl didn't run; the prompt listed the skill and named `hangman-bash` as
+  the shell; SIGINT, which stops a one-shot run as Esc Esc stops the REPL, on a
+  pending `hangman run` withdrew the request, labeled hax, about 1 ms later;
+  and `task_wait`'s kill withdrew one pending in a task. A task still running
+  at the end of the run was killed with its request still pending, the gap
+  above, which the test pins. The controls: `bash.timeout_grace` 0 left the
+  request pending, and a `bash.shell` that names nothing ran kubectl here.
+- hax 0.7.0's REPL, driven in tmux against a fake broker: Esc Esc on a pending
+  `hangman run` printed `canceled: interrupted`, and the withdrawal reached the
+  broker 55 ms after the second Esc. `/new`, with a request pending in a
+  background task, said `stopping 1 running background task`, the client was
+  gone, and no withdrawal came.
 
 - Notifications, with `hangman serve` in a tmux 3.8 server whose client was a
   pty standing in for the terminal, and requests sent by `hangman run`. With
@@ -860,7 +955,10 @@ Not tested yet:
   `CLAUDE_CODE_SESSION_ID` (Claude Code) and `PI_SESSION_ID` (Pi);
   `HANGMAN_SESSION` and `HANGMAN_HARNESS` override them.
 - Routing under OpenCode. `hangman route` is harness-agnostic, but only the Pi
-  extension and the Claude Code hook use it so far.
+  extension, the Claude Code hook and hax's shell use it so far.
+- The hax skill with a real model: whether one reads it before its first
+  command against a protected environment, and leaves no task running when it
+  ends a one-shot run. The tests make hax's calls with its mock provider.
 
 The design and its decisions are in
 [docs/design/hangman.md](docs/design/hangman.md).

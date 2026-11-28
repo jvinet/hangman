@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# hangman for hax: send the bash commands that need vm-ops through hangman.
+#
+# hax has no hooks, but it runs every bash tool command as `SHELL -c COMMAND`,
+# with SHELL from its bash.shell setting. `make install` puts this script
+# beside the client; set bash.shell to that copy's full path in
+# ~/.config/hax/config.json (the README's "hax" section has the block), and
+# every command comes here before bash sees it:
+#
+# - `hangman route` decides from the [route] rules in
+#   ~/.config/hangman/client.toml whether the command can run here. When it
+#   can, bash runs it, as it would have without this script. When it can't,
+#   it doesn't run: the agent gets hangman's reason, which says how to run it
+#   with `hangman run`, and exit status 126.
+# - It fails closed: when `hangman route --test` fails, or hangman route can't
+#   decide, the command doesn't run, and the agent is told why. The tests run
+#   before every command, so a fixed config works at once.
+# - A command that runs gets HANGMAN_WAIT=15m, unless it is set: hax moves a
+#   command that reaches its bash timeout to the background and tells the
+#   agent when it finishes, so hangman run waits for the operator instead of
+#   exiting 75 after 90s. It also gets HANGMAN_HARNESS=hax, unless that is
+#   set, which labels its requests in the operator's console.
+#
+# hax runs its own bash instead, after one warning, when bash.shell names
+# nothing executable: then nothing is routed.
+#
+# hax stops a command with SIGTERM, on Esc and when a task is killed, and the
+# client withdraws a pending request then. But it sends SIGKILL to the tasks
+# of a conversation it leaves, so a request pending in one stays pending: the
+# README's "hax" section has the details.
+#
+# Environment:
+#   HANGMAN_BIN            the hangman binary (default: hangman on PATH)
+#   HANGMAN_ROUTE_TIMEOUT  seconds each hangman route call may take (default 10)
+#
+# No set -u or -o pipefail: with SHELLOPTS exported, they would reach the
+# bash that runs the command.
+
+HANGMAN=${HANGMAN_BIN:-hangman}
+LIMIT=${HANGMAN_ROUTE_TIMEOUT:-10}
+# The exit status of a command that was not run: bash's for one it can't run.
+NOT_RUN=126
+
+# not_run tells the agent why the command was not run, and exits.
+not_run() {
+	printf '%s\n' "$1" >&2
+	exit "$NOT_RUN"
+}
+
+if [ "$#" != 2 ] || [ "$1" != -c ]; then
+	not_run "Blocked by hangman: this shell runs a command given as \`-c COMMAND\`, the way hax gives one, and it got something else ($# arguments), so nothing was run."
+fi
+script=$2
+
+if ! command -v jq >/dev/null 2>&1; then
+	not_run "Blocked by hangman: no command can run, because routing needs jq, and jq is not installed. Tell the user."
+fi
+
+# hm runs hangman with a time limit, in this process group, which hax
+# signals on Esc. Its stderr is folded into stdout.
+hm() {
+	local rc
+	timeout --foreground -k 1 "$LIMIT" "$HANGMAN" "$@" 2>&1
+	rc=$?
+	if [ "$rc" = 124 ]; then
+		echo "hangman $1 timed out after ${LIMIT}s"
+	fi
+	return "$rc"
+}
+
+# check_rules runs the rules' own tests ([route.tests]). When they fail, or
+# hangman can't run them, it sets BROKEN to the lines that say why.
+BROKEN=""
+check_rules() {
+	local out line
+	out=$(hm route --test) && return 0
+	while IFS= read -r line; do
+		[[ $line == "ok "* ]] || BROKEN+="$line"$'\n'
+	done <<<"$out"
+	BROKEN=${BROKEN%$'\n'}
+	if [ -z "$BROKEN" ]; then
+		BROKEN="hangman route --test failed and printed nothing"
+	fi
+}
+
+check_rules
+if [ -n "$BROKEN" ]; then
+	not_run "Blocked by hangman: routing is not working, so no command can run until it is fixed. Tell the user. \`$HANGMAN route --test\` failed:
+$BROKEN"
+fi
+
+# The pipeline's status is hm's, the last command's.
+out=$(printf '%s' "$script" | hm route --json --bash -)
+rc=$?
+to=""
+if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
+	to=$(jq -r '.to // empty' <<<"$out" 2>/dev/null)
+fi
+if [ "$rc" = 0 ] && [ "$to" = local ]; then
+	export HANGMAN_WAIT=${HANGMAN_WAIT:-15m}
+	export HANGMAN_HARNESS=${HANGMAN_HARNESS:-hax}
+	# $0 reads bash, as it does when hax runs bash itself.
+	exec -a bash "$BASH" -c "$script"
+fi
+if [ "$to" = hangman ] || [ "$to" = blocked ]; then
+	reason=$(jq -r '.reason // empty' <<<"$out")
+	not_run "${reason:-Blocked by hangman: $to}"
+fi
+not_run "Blocked by hangman: hangman route could not decide where this command runs, so it was not run (exit $rc): $out"

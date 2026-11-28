@@ -19,11 +19,12 @@ Module `github.com/jvinet/hangman`, Go 1.27, one binary for every role.
 
 ```bash
 make build          # dist/hangman
-make install        # the client, to ~/.local/bin
+make install        # the client and hax's shell, to ~/.local/bin
 make test           # unit tests with -race
 make test-systemd   # also starts real units in your systemd user manager
 make test-pi        # the Pi extension in a real Pi, with a faux model (needs pi)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
+make test-hax       # hax's shell, then a real hax with its mock provider (needs hax)
 make fmt            # golangci-lint fmt (gofumpt, gci, golines)
 make lint           # golangci-lint run
 make check          # fmt + lint + test
@@ -50,6 +51,7 @@ internal/
   sandbox/              # the helper (as ops), the in-unit shim, the broker-side runner
 integrations/pi/        # the Pi extension (hangman.ts) and its end-to-end test
 integrations/claude-code/  # the Claude Code hook (hangman-hook.sh) and its test
+integrations/hax/       # the shell hax runs bash commands in (hangman-bash), the skill, the test
 deploy/                 # serve.example.toml, client.example.toml, the sudoers rule
 docs/                   # design and runbooks
 ```
@@ -63,7 +65,8 @@ docs/                   # design and runbooks
 - Text that people or agents read never says vm-dev or vm-ops: those are the
   design's role labels, and the machines can be called anything. Comments and
   docs may use them. `TestNoStringNamesVMDevOrVMOps` checks every string in
-  the Go code, and the hook and Pi tests check the session context.
+  the Go code, the hook and Pi tests check the session context, and the hax
+  test checks the skill and what the shell prints.
 - Tests are deterministic: wait for a state (a channel, `Wait`, a unit becoming
   active), never an interval.
 
@@ -162,6 +165,13 @@ agreement, not a code review alone.
   it, with a test config and a stub hangman for the failures, and checks each
   decision. It needs `jq` and builds `dist/hangman` first. It doesn't start
   Claude Code; the README says what was checked in a live session.
+- `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`),
+  then a real hax in one-shot mode, with its mock provider making the bash
+  calls and a fake broker. It needs `hax`, `jq` and `node`, and builds
+  `dist/hangman` first. One case pins a gap rather than a feature: a task
+  still running when hax leaves a conversation is killed with SIGKILL, and its
+  request stays pending. When hax changes that, the case fails: update the
+  README and the design doc.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.
