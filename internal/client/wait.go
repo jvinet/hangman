@@ -188,8 +188,11 @@ func Wait(args []string, o IO) int {
 	// The request's status is unknown until the broker's first answer, so
 	// the notifier hasn't seen this one.
 	id := fs.Arg(0)
-	return follow(ctx, c, protocol.Response{ID: id, Status: protocol.StatusPending}, opts.wait, opts.json, o,
-		newNotifier(c.notify, id))
+	g := startGuard(c, id, o)
+	code := follow(ctx, c, protocol.Response{ID: id, Status: protocol.StatusPending}, opts.wait, opts.json, o,
+		newNotifier(c.notify, id, g))
+	g.done()
+	return code
 }
 
 // Cancel is `hangman cancel ID`.

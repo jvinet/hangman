@@ -14,11 +14,11 @@
 --   or that hasn't answered when its window closes, after 60 s, and the call
 --   runs. So every error here is a denial, and hangman is stopped before the
 --   window closes.
--- - maki stops a command at its timeout with SIGKILL, which the client never
---   sees, so its request would stay pending. So a call of hangman run or
---   hangman wait gets a timeout of a day, and the client stops by itself, once
---   HANGMAN_WAIT passes. code_execution cuts its calls short whatever their
---   timeout says here, so from there such a call is denied.
+-- - maki stops a command at its timeout with SIGKILL, and the client's guard
+--   withdraws its request then. So a call of hangman run or hangman wait gets
+--   a timeout of a day, and the client stops by itself, once HANGMAN_WAIT
+--   passes. code_execution cuts its calls short whatever their timeout says
+--   here, so from there such a call is denied.
 -- - The system prompt, a subagent's included, gets a <hangman> section: how to
 --   use hangman, the routing rules and what vm-ops has (hangman tools).
 --
@@ -204,9 +204,7 @@ An operator reviews each request and approves or denies it, so every request wai
 - Call hangman run with the bash tool itself, not from code_execution. The call lasts until the
   operator has answered and the command has run, whatever timeout you give it. To go on with
   other work meanwhile, give it background: true, where the bash tool has that.
-- A hangman run that the user stops leaves its request with the operator. Withdraw it with
-  hangman cancel ID, unless it is still wanted: then hangman wait ID picks it up. ID is the
-  long one after "request" in the line that says it was submitted.
+- Stopping a call of hangman run withdraws its request, if it is still pending.
 - Exit 77: denied; the hangman: line gives the operator's reason. Don't resend the same request.
   Exit 75: not finished; run hangman wait ID. Exit 64: refused before review; fix the request.
   Exit 69: the broker is unreachable.

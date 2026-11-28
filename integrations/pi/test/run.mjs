@@ -94,7 +94,7 @@ function fakeBroker() {
 }
 
 /** Runs Pi in RPC mode on one prompt, with the faux model making steps. */
-async function runPi({ name, steps, config = rules, extensions = [extension, faux], during }) {
+async function runPi({ name, steps, config = rules, extensions = [extension, faux], during, after }) {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hangman-pi-test-"));
 	const broker = fakeBroker();
 	const url = await broker.listen();
@@ -166,6 +166,7 @@ async function runPi({ name, steps, config = rules, extensions = [extension, fau
 			throw new Error(`${name}: pi exited (${code}) before the prompt settled\n${stderr}`);
 		});
 		await Promise.race([work, deadline, died]);
+		if (after) await settle(after({ broker }));
 		const results = events.filter((e) => e.type === "tool_execution_end");
 		const text = (r) => (r.result?.content ?? []).map((c) => c.text ?? "").join("");
 		const context = fs.existsSync(env.HANGMAN_PI_TEST_CONTEXT) ? fs.readFileSync(env.HANGMAN_PI_TEST_CONTEXT, "utf8") : "";
@@ -185,6 +186,12 @@ async function runPi({ name, steps, config = rules, extensions = [extension, fau
 		broker.close();
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+}
+
+/** Resolves to what P resolves to, or to false once MS have passed. */
+function settle(p, ms = CASE_DEADLINE_MS) {
+	let timer;
+	return Promise.race([p, new Promise((r) => (timer = setTimeout(r, ms, false)))]).finally(() => clearTimeout(timer));
 }
 
 const pendingRun = "hangman run -d 'e2e test' -- kubectl --context prod get pods";
@@ -245,13 +252,18 @@ const cases = [
 		],
 	},
 	{
-		name: "control: Pi's own bash tool leaves the request pending on Esc",
+		// Pi's own bash tool sends SIGKILL, so the client withdraws nothing
+		// itself: the withdrawal is its guard's, which may come after Pi's
+		// tool call has ended.
+		name: "without the extension, Pi's bash tool kills the command on Esc, and the client's guard withdraws the request",
 		steps: [{ command: pendingRun }],
 		extensions: [faux],
 		during: abortAfterLongPoll,
+		after: ({ broker }) => broker.until((calls) => calls.includes("DELETE /v1/requests/ID")),
 		check: (r) => [
 			[r.calls.includes("POST /v1/requests"), `the request was submitted: ${r.calls}`],
-			[!r.calls.includes("DELETE /v1/requests/ID"), `no withdrawal reached the broker: ${r.calls}`],
+			[r.calls.includes("DELETE /v1/requests/ID"), `the guard's withdrawal reached the broker: ${r.calls}`],
+			[!r.results[0]?.text.includes("was withdrawn"), `the client didn't withdraw it itself: ${r.results[0]?.text}`],
 		],
 	},
 	{

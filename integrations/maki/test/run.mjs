@@ -210,9 +210,10 @@ function write(file, body, mode) {
  * link points at; shell: what BASH_ENV names in maki's .env; either can be
  * null, to leave that part out. args, env: more for maki; answer: the
  * broker's, to every long-poll; hangman: a script to run as HANGMAN_BIN;
- * during: what to do while the prompt runs.
+ * during: what to do while the prompt runs; after: what to wait for once maki
+ * has exited.
  */
-async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, hangman, during }) {
+async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, hangman, during, after }) {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hangman-maki-test-")));
 	const model = await stubModel();
 	const broker = await fakeBroker(answer);
@@ -269,7 +270,9 @@ async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell 
 		});
 		const work = (async () => {
 			if (during) await Promise.race([during({ broker, child }), exited]);
-			return exited;
+			const code = await exited;
+			if (after) await after({ broker });
+			return code;
 		})();
 		const code = await Promise.race([work, deadline]);
 		// The main agent's requests offer the task tool, and a subagent's don't.
@@ -512,18 +515,18 @@ const cases = [
 	},
 	{
 		// maki stops a command with SIGKILL alone: on Esc, at a timeout, and when a
-		// run is interrupted, which is what this case does. When it fails, maki
-		// stops them gently now: update the README, the plugin's section and the
-		// design doc.
-		name: "not covered: a pending hangman run that maki stops is killed outright, and its request stays pending",
+		// run is interrupted, which is what this case does. The client can't
+		// withdraw its request then: the withdrawal is its guard's.
+		name: "a pending hangman run that maki stops is killed outright, and the client's guard withdraws its request",
 		steps: [bash(pendingRun)],
 		during: async ({ broker, child }) => {
 			await broker.calls.until((calls) => calls.includes("GET /v1/requests/ID"));
 			child.kill("SIGINT");
 		},
+		after: ({ broker }) => broker.calls.until((calls) => calls.includes("DELETE /v1/requests/ID")),
 		check: (r) => [
 			[r.code === 130, `maki was interrupted: exit ${r.code}`],
-			[submitted(r) && !withdrawn(r), `no withdrawal reached the broker: ${r.calls}`],
+			[submitted(r) && withdrawn(r), `the guard's withdrawal reached the broker: ${r.calls}`],
 		],
 	},
 ];

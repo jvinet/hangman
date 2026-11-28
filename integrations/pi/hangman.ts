@@ -9,8 +9,9 @@
  *   is blocked: the extension fails closed.
  * - A command that calls hangman is stopped gently. On Esc or a bash timeout
  *   it gets SIGTERM, and SIGKILL only after a grace period, so the client
- *   withdraws its pending request. Pi's own bash tool sends SIGKILL at once,
- *   which leaves the request pending in vm-ops with nobody waiting for it.
+ *   withdraws its pending request itself, and says so in the tool result.
+ *   Pi's own bash tool sends SIGKILL at once; the client's guard withdraws
+ *   the request then, and the result says nothing of it.
  * - Bash commands get HANGMAN_WAIT=15m, because Pi's bash tool has no
  *   timeout: hangman run waits for the operator instead of exiting after 90s.
  * - The system prompt gets a <hangman> section: how to use hangman, the

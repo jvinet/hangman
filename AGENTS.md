@@ -38,7 +38,7 @@ make check          # fmt + lint + test
 cmd/hangman/            # subcommand dispatch; serve wires the broker, store, scanner and TUI
 internal/
   protocol/             # wire types, UUIDv7, request validation
-  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command
+  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command, the guard
   route/                # routing rules from client.toml: local, hangman or blocked
   broker/               # state machine, approve/deny/kill, preflight, HTTP API, allowlist
   tui/                  # list, review, deny prompt, tools view (tuikit chrome)
@@ -180,10 +180,11 @@ agreement, not a code review alone.
 - `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`)
   and as maki's backstop does (as `BASH_ENV`), then a real hax in one-shot
   mode, with its mock provider making the bash calls and a fake broker. It
-  needs `hax`, `jq` and `node`, and builds `dist/hangman` first. One case pins
-  a gap rather than a feature: a task still running when hax leaves a
-  conversation is killed with SIGKILL, and its request stays pending. When hax
-  changes that, the case fails: update the README and the design doc.
+  needs `hax`, `jq` and `node`, and builds `dist/hangman` first. Two cases
+  check the client's guard: hax kills a task outright when it leaves a
+  conversation, and on Esc with `bash.timeout_grace` 0, and the guard's
+  withdrawal reaches the broker after hax has exited. The Pi test checks the
+  same under Pi's own bash tool.
 - `make test-opencode` runs the OpenCode plugin in a real OpenCode: each case
   starts a private server (`opencode serve`) with config, data and cache
   directories of its own, never the background server, and runs one prompt
@@ -199,10 +200,13 @@ agreement, not a code review alone.
   cases at a time. It needs `maki`, `jq` and `node`, and builds `dist/hangman`
   first. maki runs a call whose hook fails, so the plugin must catch every
   error and answer in time; the cases that set `hangman` or `HANGMAN_BIN` check
-  that. One case pins a gap: maki stops a command with SIGKILL alone, so the
-  request of a `hangman run` it stops stays pending. When maki changes that,
-  the case fails: update the README, the plugin's `<hangman>` section and the
-  design doc's maki table.
+  that. maki stops a command with SIGKILL alone, so one case checks the client's
+  guard there: its withdrawal reaches the broker after maki has exited.
+- The guard's tests in `internal/client` run the test binary as the client,
+  the launcher and the guard (`TestMain`), kill the client the way each
+  harness does, and find the guard through `/proc` and a pidfd, so they need
+  Linux. `TestMain` sets `GORACE=atexit_sleep_ms=0` for those processes:
+  under `-race`, each would otherwise take a second to exit.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.
