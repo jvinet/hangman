@@ -9,8 +9,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // the database/sql driver, pure Go
@@ -127,7 +129,7 @@ func Open(path string) (*Store, error) {
 	}
 	db, err := sql.Open(
 		"sqlite",
-		"file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)",
+		uri(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)",
 	)
 	if err != nil {
 		return nil, err
@@ -138,6 +140,19 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("creating the audit schema: %w", err)
 	}
 	return &Store{db: db}, nil
+}
+
+// uri is path as a SQLite URI filename. The driver reads its own
+// parameters from after the first '?' and hands SQLite the whole DSN as a
+// URI, where a '#' or '?' would end the file's name and %41 would stand
+// for "A". So the path is percent-encoded, and an absolute path gets an
+// empty authority, or one that starts with // would name a host.
+func uri(path string) string {
+	p := (&url.URL{Path: path}).EscapedPath()
+	if strings.HasPrefix(p, "/") {
+		p = "//" + p
+	}
+	return "file:" + p
 }
 
 // Close closes the database.

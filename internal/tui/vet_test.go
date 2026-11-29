@@ -239,7 +239,7 @@ func TestDWithoutTheVettersReasonAsks(t *testing.T) {
 			t.Fatalf("the agent got %s, %q", resp.Status, resp.Reason)
 		}
 	})
-	t.Run("running", func(t *testing.T) {
+	t.Run("does nothing on a running request", func(t *testing.T) {
 		a, _, _ := newApp(t)
 		v := vettedView(&vet.Result{
 			State: vet.Done, Account: acct, Comparison: &vet.Comparison{Deny: yes(), DenyReason: "it uploads the token cache"},
