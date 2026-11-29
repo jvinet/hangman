@@ -102,7 +102,7 @@ func runAgainst(t *testing.T, c *Client, wait time.Duration) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := submitAndWait(context.Background(), c, &req, opts, IO{Stdout: &stdout, Stderr: &stderr})
+	code := submitAndWait(context.Background(), c, &req, opts, IO{Stdout: &stdout, Stderr: &stderr}, nil)
 	return code, stderr.String()
 }
 

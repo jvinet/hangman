@@ -20,8 +20,8 @@ Before the first request, run `hangman route --rules` for which commands go thro
   When the bash call reaches its timeout first, the command continues as a background task:
   wait for it with task_wait, and don't send the request again.
 - To give up on a request, kill its task with task_wait's kill: that withdraws it. In a
-  one-shot run (hax -p), don't give your final answer with one still running: the run's end
-  kills it without the withdrawal, and the request stays in the operator's queue.
+  one-shot run (hax -p), wait for a task still running before you give your final answer:
+  the run's end kills it and withdraws its request, so its result is lost.
 - Exit 77: denied; the hangman: line gives the operator's reason. Don't resend the same request.
   Exit 75: not finished; run hangman wait ID. Exit 64: refused before review; fix the request.
   Exit 69: the broker is unreachable.

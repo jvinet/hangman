@@ -36,7 +36,7 @@ make check          # fmt + lint + test
 cmd/hangman/            # subcommand dispatch; serve wires the broker, store, scanner and TUI
 internal/
   protocol/             # wire types, UUIDv7, request validation
-  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command
+  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command, the guard
   route/                # routing rules from client.toml: local, hangman or blocked
   broker/               # state machine, approve/deny/kill, preflight, HTTP API, allowlist
   tui/                  # list, review, deny prompt, tools view (tuikit chrome)
@@ -168,10 +168,15 @@ agreement, not a code review alone.
 - `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`),
   then a real hax in one-shot mode, with its mock provider making the bash
   calls and a fake broker. It needs `hax`, `jq` and `node`, and builds
-  `dist/hangman` first. One case pins a gap rather than a feature: a task
-  still running when hax leaves a conversation is killed with SIGKILL, and its
-  request stays pending. When hax changes that, the case fails: update the
-  README and the design doc.
+  `dist/hangman` first. Two cases check the client's guard: hax kills a task
+  outright when it leaves a conversation, and on Esc with
+  `bash.timeout_grace` 0, and the guard's withdrawal reaches the broker after
+  hax has exited. The Pi test checks the same under Pi's own bash tool.
+- The guard's tests in `internal/client` run the test binary as the client,
+  the launcher and the guard (`TestMain`), kill the client the way each
+  harness does, and find the guard through `/proc` and a pidfd, so they need
+  Linux. `TestMain` sets `GORACE=atexit_sleep_ms=0` for those processes:
+  under `-race`, each would otherwise take a second to exit.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.
