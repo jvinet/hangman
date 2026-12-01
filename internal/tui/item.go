@@ -413,14 +413,16 @@ func (a *App) bodyReason(b *body, v *broker.View) {
 // says it.
 func (a *App) receivedAgo(v *broker.View) string { return age(a.now().Sub(v.ReceivedAt)) }
 
+// statusTone colors the status as the list's rows do: green is running, the
+// color of a running request's row, and a finished request is quiet.
 func statusTone(s protocol.Status) tone {
 	switch s {
 	case protocol.StatusPending:
 		return toneWarn
 	case protocol.StatusRunning:
-		return toneAccent
-	case protocol.StatusCompleted:
 		return toneGood
+	case protocol.StatusCompleted:
+		return toneAccent
 	}
 	return toneBad
 }

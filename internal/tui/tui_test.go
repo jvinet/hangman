@@ -185,6 +185,25 @@ func TestReviewNamesTheRequestsHost(t *testing.T) {
 	}
 }
 
+// The review's status is green while a request runs, the color the list
+// gives a running request's row, and a completed one is not.
+func TestReviewStatusIsGreenWhileRunning(t *testing.T) {
+	a, _, _ := newApp(t)
+	green := screenCells(a.st.good.Render("x"))[0].fg
+	statusFG := func(s protocol.Status) string {
+		v := &broker.View{Code: "ABCD", Kind: protocol.KindExec, Status: s, Host: "pp-dev"}
+		line := strings.Split(a.itemBody(v, 100), "\n")[0]
+		at := strings.Index(ansi.Strip(line), string(s))
+		return screenCells(line)[len([]rune(ansi.Strip(line)[:at]))].fg
+	}
+	if got := statusFG(protocol.StatusRunning); got != green {
+		t.Errorf("a running request's status is %q, want green %q", got, green)
+	}
+	if got := statusFG(protocol.StatusCompleted); got == green {
+		t.Errorf("a completed request's status is green %q too", got)
+	}
+}
+
 // The review says how long a request may run, the default included, written
 // the way hangman tools writes the limits.
 func TestReviewShowsTheTimeout(t *testing.T) {
