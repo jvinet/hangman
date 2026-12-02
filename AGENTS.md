@@ -25,6 +25,7 @@ make test-systemd   # also starts real units in your systemd user manager
 make test-pi        # the Pi extension in a real Pi, with a faux model (needs pi)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax with its mock provider (needs hax)
+make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
 make fmt            # golangci-lint fmt (gofumpt, gci, golines)
 make lint           # golangci-lint run
 make check          # fmt + lint + test
@@ -52,6 +53,7 @@ internal/
 integrations/pi/        # the Pi extension (hangman.ts) and its end-to-end test
 integrations/claude-code/  # the Claude Code hook (hangman-hook.sh) and its test
 integrations/hax/       # the shell hax runs bash commands in (hangman-bash), the skill, the test
+integrations/opencode/  # the OpenCode plugin (server.ts) and its end-to-end test
 deploy/                 # serve.example.toml, client.example.toml, the sudoers rule
 docs/                   # design and runbooks
 ```
@@ -65,8 +67,9 @@ docs/                   # design and runbooks
 - Text that people or agents read never says vm-dev or vm-ops: those are the
   design's role labels, and the machines can be called anything. Comments and
   docs may use them. `TestNoStringNamesVMDevOrVMOps` checks every string in
-  the Go code, the hook and Pi tests check the session context, and the hax
-  test checks the skill and what the shell prints.
+  the Go code, the hook, Pi and OpenCode tests check the session context and
+  what the agent is told, and the hax test checks the skill and what the shell
+  prints.
 - Tests are deterministic: wait for a state (a channel, `Wait`, a unit becoming
   active), never an interval.
 
@@ -172,6 +175,15 @@ agreement, not a code review alone.
   still running when hax leaves a conversation is killed with SIGKILL, and its
   request stays pending. When hax changes that, the case fails: update the
   README and the design doc.
+- `make test-opencode` runs the OpenCode plugin in a real OpenCode: each case
+  starts a private server (`opencode serve`) with config, data and cache
+  directories of its own, never the background server, and runs one prompt
+  (`opencode run --server`), with a stub model making the calls and a fake
+  broker. It also runs hax's shell as OpenCode's `"shell"`, the backstop. It
+  needs `opencode` and `jq`, and builds `dist/hangman` first. One case pins a
+  gap: the plugin doesn't route a command the user types. When OpenCode
+  changes a case's premise, the case fails: update the README and the design
+  doc's OpenCode table.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.

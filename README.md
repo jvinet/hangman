@@ -103,7 +103,7 @@ echo 'url = "http://100.64.0.1:7700"' > ~/.config/hangman/client.toml   # or set
 hangman tools                      # checks the connection and shows the toolset
 ```
 
-Under Pi, Claude Code and hax, the integrations in
+Under Pi, Claude Code, hax and OpenCode, the integrations in
 [Routing](#routing-what-runs-here-and-what-goes-to-vm-ops) tell agents about
 hangman. For another harness, say it in their instructions file (`AGENTS.md` in
 vm-dev): which commands go through `hangman run`, and to run `hangman tools`
@@ -138,9 +138,9 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
   agent.
 - **Install the client that knows `notify` before you add the line.** An older
   client refuses a setting it doesn't know (`unknown setting notify`, exit 64),
-  so `hangman route --test` fails, and the Claude Code hook, the Pi extension
-  and hax's shell block every command until the line goes or the client is
-  updated.
+  so `hangman route --test` fails, and the Claude Code hook, the Pi extension,
+  hax's shell and the OpenCode plugin block every command until the line goes
+  or the client is updated.
 
 ## Routing: what runs here and what goes to vm-ops
 
@@ -361,6 +361,90 @@ ln -s /path/to/hangman/integrations/hax/skill ~/.config/hax/skills/hangman
 
 `HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on `PATH`. The
 shell needs `jq` and GNU `timeout`.
+
+### OpenCode
+
+[integrations/opencode/server.ts](integrations/opencode/server.ts) is a plugin
+for OpenCode 2.4, written to its V2 plugin API (OpenCode 1's plugins don't run
+there). Link its directory into your own OpenCode config, so it applies in
+every project and for you alone. OpenCode loads plugins when its background
+server starts, so restart that:
+
+```sh
+mkdir -p ~/.config/opencode/plugins
+ln -s /path/to/hangman/integrations/opencode ~/.config/opencode/plugins/hangman
+opencode service restart
+```
+
+- Before each shell tool call, the plugin runs `hangman route` and fails a call
+  bound for vm-ops before it runs. The agent gets hangman's reason. That
+  covers a subagent's calls, and a shell call made from code mode's `execute`
+  tool.
+- A web fetch connects from vm-dev, whether the `webfetch` tool makes it or
+  `fetch()` in code mode does. So when OpenCode checks the fetch's
+  permission, the plugin routes its URL as `curl URL`, and denies the fetch
+  when it has to go through hangman.
+- It fails closed: when `hangman route --test` fails, or `hangman route` can't
+  decide, every shell call and web fetch is refused with the error. The tests
+  run before every call, so a fixed config works at once, with no restart.
+- **OpenCode fails open when the plugin doesn't load.** A syntax error, a
+  setup that throws, or a link that leads nowhere: OpenCode runs without the
+  plugin and routes nothing. It says so in its log at most
+  (`~/.local/share/opencode/log/`), never on screen. So set up the backstop
+  below as well.
+- A shell call that reaches its timeout (2 minutes by default) is moved to the
+  background, not stopped, and the agent is told when it finishes. So, as under
+  Claude Code, commands get `HANGMAN_WAIT=15m`, unless it is set. One the agent
+  starts in the background (`background: true`) has no timeout unless it is
+  given one, and then the timeout stops it, which withdraws the request: the
+  section tells the agent not to give one.
+- Esc sends SIGTERM to the whole command, and the client withdraws a pending
+  request, so no gentler stop is needed. Stopping OpenCode's server withdraws a
+  request that waits in the background, too.
+- Each session's system prompt, a subagent's included, gets a `<hangman>`
+  section: how to use hangman, the routing rules and `hangman tools`. It is
+  built at the session's first model call, and while routing is broken, again
+  at each one.
+- The client labels the request with OpenCode's session
+  (`OPENCODE_SESSION_ID`). A command you type with `!` gets no session id, and
+  the plugin doesn't route it, as under Claude Code and Pi.
+- Commands run in the server's environment, not the TUI's. In a TUI attached
+  to a server started outside tmux, they had no `TMUX_PANE`, so a `notify`
+  command that finds your pane by it can't show which TUI waits on you. A
+  TUI started with `--standalone` runs a server of its own, which has its
+  pane.
+
+The backstop is hax's shell. OpenCode runs every shell command, yours and the
+agent's, as `SHELL -c COMMAND`, with the shell named by its `"shell"` setting,
+so [integrations/hax/hangman-bash](integrations/hax/hangman-bash) routes every
+command even when the plugin doesn't load. `make install` puts it in
+`~/.local/bin`; name it in `~/.config/opencode/opencode.json` by its full path:
+
+```json
+{ "shell": "/home/you/.local/bin/hangman-bash" }
+```
+
+- A command bound for vm-ops doesn't run: the output is hangman's reason, with
+  exit status 126. A local one runs in bash. With the plugin loaded too, the
+  plugin refuses first, and a local command is routed twice. Each routing
+  takes about 35 ms in vm-dev (`hangman route --test`, then the decision).
+- It routes the commands you type with `!` as well.
+- **A `"shell"` that names nothing is ignored without a word**: OpenCode runs
+  its own bash, and its log says nothing about it. That is why the shell is
+  installed, not named in the checkout. The shell tool's description, which
+  the agent reads, names the shell: "Commands run on Linux using
+  hangman-bash."
+- It leaves the label to the client: OpenCode sets `OPENCODE_TERMINAL` for every
+  command it runs, and then the shell doesn't set `HANGMAN_HARNESS=hax`.
+- Web fetches need the plugin.
+
+To check that routing is on, ask the agent in a new session to run one of your
+`[route.tests]` `hangman` commands. The plugin fails the shell call with
+hangman's reason; the backstop alone gives that reason as the command's
+output, with exit status 126.
+
+`HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on the server's
+`PATH`.
 
 ## The operator: the broker in vm-ops
 
@@ -775,6 +859,7 @@ make test-systemd   # also runs real units in your systemd user manager
 make test-pi        # the Pi extension in a real Pi (needs pi on PATH)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax (needs hax on PATH)
+make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
 make lint           # golangci-lint, with .golangci.yml
 ```
 
@@ -886,6 +971,34 @@ broker's own account (`run_as = ""`, for testing only):
   background task, said `stopping 1 running background task`, the client was
   gone, and no withdrawal came.
 
+- The OpenCode plugin in OpenCode 2.4.3, each case in a private server
+  (`opencode serve`, with config, data and cache directories of its own) that
+  ran one prompt, with a stub model making the calls and a fake broker
+  (`make test-opencode`): a shell command naming a vm-ops context is refused
+  before it runs, with hangman's reason; a local one runs with `HANGMAN_WAIT`
+  and `OPENCODE_SESSION_ID` set, and the system prompt carries the rules; a
+  kubectl call with no `--context` is refused; a `webfetch` and a code-mode
+  `fetch()` of a vm-ops host are denied before they connect; a subagent's
+  shell call and one made from code mode are routed; interrupting the session
+  as Esc does withdraws a pending request, labeled opencode; a shell timeout
+  moves a pending `hangman run` to the background with no withdrawal, and the
+  model is told how the request ended, while a background shell call's timeout
+  stops one, which withdraws it; and a broken config, or no hangman,
+  refuses every shell call. With hax's shell as the `"shell"` setting and no
+  plugin, the agent's command and one typed with `!` were refused, and the
+  client labeled the agent's request opencode. The controls: without the plugin,
+  kubectl ran and the fetch connected; a typed command ran unrouted with the
+  plugin; and a `"shell"` that names nothing ran kubectl here.
+- OpenCode 2.4.3 with probe plugins, against private servers: a plugin with a
+  syntax error, one whose setup throws, and a link to nothing each left the
+  session running shell commands unrouted, with nothing on the terminal; Esc's
+  interrupt sent SIGTERM to the command's process group, the withdrawal reached
+  the broker in the same millisecond, and no SIGKILL followed; stopping the
+  server withdrew a request pending in a background command about 100 ms
+  later; and a TUI in a tmux pane gave its commands that pane's `TMUX_PANE`
+  with `--standalone`, and none when attached to a server started outside
+  tmux.
+
 - Notifications, with `hangman serve` in a tmux 3.8 server whose client was a
   pty standing in for the terminal, and requests sent by `hangman run`. With
   hangman's window in view, the client received
@@ -951,11 +1064,9 @@ Not tested yet:
   and Claude Code's, but neither terminal was run.
 - The `sudo -u ops` path: a separate `ops` account, the sudoers rule, and
   `systemd-run --user` reaching ops's user manager from under sudo.
-- What OpenCode exports for a session id. The client reads
-  `CLAUDE_CODE_SESSION_ID` (Claude Code) and `PI_SESSION_ID` (Pi);
-  `HANGMAN_SESSION` and `HANGMAN_HARNESS` override them.
-- Routing under OpenCode. `hangman route` is harness-agnostic, but only the Pi
-  extension, the Claude Code hook and hax's shell use it so far.
+- The OpenCode plugin in the background server (`opencode service`) and its
+  TUI. The tests use private servers, and send Esc as the API call the TUI
+  binds it to (`session.interrupt`), read from OpenCode's bundle.
 - The hax skill with a real model: whether one reads it before its first
   command against a protected environment, and leaves no task running when it
   ends a one-shot run. The tests make hax's calls with its mock provider.

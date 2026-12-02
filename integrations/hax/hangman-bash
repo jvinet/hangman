@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # hangman for hax: send the bash commands that need vm-ops through hangman.
+# It is also OpenCode's backstop, when the plugin doesn't load: the README's
+# "OpenCode" section has the setting.
 #
 # hax has no hooks, but it runs every bash tool command as `SHELL -c COMMAND`,
 # with SHELL from its bash.shell setting. `make install` puts this script
