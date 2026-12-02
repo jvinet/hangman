@@ -19,7 +19,9 @@
 #   command that reaches its bash timeout to the background and tells the
 #   agent when it finishes, so hangman run waits for the operator instead of
 #   exiting 75 after 90s. It also gets HANGMAN_HARNESS=hax, unless that is
-#   set, which labels its requests in the operator's console.
+#   set, which labels its requests in the operator's console. Under OpenCode,
+#   which sets OPENCODE_TERMINAL for every command it runs, it doesn't: the
+#   client labels an agent's requests from OPENCODE_SESSION_ID.
 #
 # hax runs its own bash instead, after one warning, when bash.shell names
 # nothing executable: then nothing is routed.
@@ -98,7 +100,9 @@ if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
 fi
 if [ "$rc" = 0 ] && [ "$to" = local ]; then
 	export HANGMAN_WAIT=${HANGMAN_WAIT:-15m}
-	export HANGMAN_HARNESS=${HANGMAN_HARNESS:-hax}
+	if [ -z "${OPENCODE_TERMINAL:-}" ]; then
+		export HANGMAN_HARNESS=${HANGMAN_HARNESS:-hax}
+	fi
 	# $0 reads bash, as it does when hax runs bash itself.
 	exec -a bash "$BASH" -c "$script"
 fi
