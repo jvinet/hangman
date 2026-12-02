@@ -47,12 +47,14 @@ func TestSessionHarness(t *testing.T) {
 	}{
 		{map[string]string{"PI_SESSION_ID": "pi-1"}, "pi-1", "pi", "Pi"},
 		{map[string]string{"CLAUDE_CODE_SESSION_ID": "cc-1"}, "cc-1", "claude-code", "Claude Code"},
+		{map[string]string{"OPENCODE_SESSION_ID": "ses_1"}, "ses_1", "opencode", "OpenCode"},
 		{map[string]string{"CLAUDE_CODE_SESSION_ID": "cc-1", "PI_SESSION_ID": "pi-1"}, "cc-1", "claude-code", "both"},
+		{map[string]string{"PI_SESSION_ID": "pi-1", "OPENCODE_SESSION_ID": "ses_1"}, "pi-1", "pi", "Pi before OpenCode"},
 		{map[string]string{"PI_SESSION_ID": "pi-1", "HANGMAN_SESSION": "s", "HANGMAN_HARNESS": "h"}, "s", "h", "overridden"},
 		{map[string]string{}, "", "", "none"},
 	}
 	for _, tc := range cases {
-		for _, k := range []string{"PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "HANGMAN_SESSION", "HANGMAN_HARNESS"} {
+		for _, k := range []string{"PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", "HANGMAN_SESSION", "HANGMAN_HARNESS"} {
 			t.Setenv(k, tc.env[k])
 		}
 		if s := session(); s.ID != tc.id || s.Harness != tc.harness {

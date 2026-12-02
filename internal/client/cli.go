@@ -169,6 +169,7 @@ func readSource(src string, stdin io.Reader) (string, error) {
 var harnesses = []struct{ env, name string }{
 	{"CLAUDE_CODE_SESSION_ID", "claude-code"},
 	{"PI_SESSION_ID", "pi"},
+	{"OPENCODE_SESSION_ID", "opencode"},
 }
 
 // session describes where the request came from, for display only.

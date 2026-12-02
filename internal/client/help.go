@@ -120,9 +120,10 @@ Environment:
   HANGMAN_SESSION_NAME, HANGMAN_SESSION, HANGMAN_HARNESS
                    How the operator's console labels this session: its
                    name (default: the current directory's name), its id
-                   (default: CLAUDE_CODE_SESSION_ID or PI_SESSION_ID) and
-                   the agent harness (claude-code or pi, from which of
-                   those is set).
+                   (default: CLAUDE_CODE_SESSION_ID, PI_SESSION_ID or
+                   OPENCODE_SESSION_ID) and the agent harness
+                   (claude-code, pi or opencode, from the first of those
+                   that is set).
 `,
 }
 
