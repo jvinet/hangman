@@ -54,7 +54,7 @@ const failingRules = rules.replace('local   = ["echo hi"]', 'local   = ["kubectl
 function cleanEnv(extra) {
 	const env = { ...process.env };
 	for (const k of Object.keys(env)) {
-		if (k.startsWith("HANGMAN_") || k.startsWith("HAX_")) delete env[k];
+		if (k.startsWith("HANGMAN_") || k.startsWith("HAX_") || k.startsWith("OPENCODE")) delete env[k];
 	}
 	for (const k of ["CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "AI_AGENT"]) delete env[k];
 	return { ...env, ...extra };
@@ -207,14 +207,18 @@ const shellCases = [
 		},
 	},
 	{
-		name: "a command that runs gets HANGMAN_WAIT=15m and HANGMAN_HARNESS=hax, unless they are set",
+		name: "a command that runs gets HANGMAN_WAIT=15m and HANGMAN_HARNESS=hax, unless they are set or OpenCode runs it",
 		check: (fx) => {
 			const cmd = 'echo "$HANGMAN_WAIT $HANGMAN_HARNESS"';
 			const unset = sh(fx, ["-c", cmd]);
 			const set = sh(fx, ["-c", cmd], { HANGMAN_WAIT: "2m", HANGMAN_HARNESS: "other" });
+			// OpenCode sets OPENCODE_TERMINAL for every command it runs; the
+			// client labels its agent's requests from OPENCODE_SESSION_ID.
+			const opencode = sh(fx, ["-c", cmd], { OPENCODE_TERMINAL: "1" });
 			return [
 				[unset.stdout === "15m hax\n", show(unset)],
 				[set.stdout === "2m other\n", show(set)],
+				[opencode.stdout === "15m \n", show(opencode)],
 			];
 		},
 	},

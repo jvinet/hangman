@@ -47,6 +47,10 @@ test-claude-code: build ## Test the Claude Code hook on the JSON Claude Code sen
 test-hax: build ## Test hax's shell, then a real hax with its mock provider (needs hax and jq)
 	node integrations/hax/test/run.mjs
 
+.PHONY: test-opencode
+test-opencode: build ## Test the OpenCode plugin end to end in a real OpenCode (needs opencode on PATH)
+	node integrations/opencode/test/run.mjs
+
 .PHONY: fmt
 fmt: ## Format code (gofumpt, gci, golines via golangci-lint)
 	golangci-lint fmt ./...
