@@ -131,7 +131,7 @@ func (a *App) bodyVet(b *body, v *broker.View) {
 		b.spinRow = len(b.lines)
 		b.item(indent(2), toneWarn.of(a.spinner()), toneWarn.of(what))
 		if v.Status == protocol.StatusPending {
-			b.para(indent(4), toneMuted.of("Approve waits for the vetter: pressing it now asks you first."))
+			b.para(indent(4), toneMuted.of("Approve and A wait for the vetter: either one asks you first now."))
 		}
 	case vet.NotRun:
 		b.item(indent(2), toneWarn.of("–"), toneWarn.lines("not vetted: "+r.Error))

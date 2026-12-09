@@ -372,6 +372,19 @@ func TestTooSmallIgnoresKeys(t *testing.T) {
 		}
 	})
 
+	t.Run("A on a review", func(t *testing.T) {
+		a, e, _ := newApp(t)
+		id := submitTo(t, e)
+		a.Update(changedMsg{})
+		big(a)
+		press(a, enter)
+		small(a)
+		press(a, char('A'))
+		if status(e, id) != protocol.StatusPending || a.modal.Active() {
+			t.Fatalf("A acted on a review too small to show: %s, question %v", status(e, id), a.modal.Active())
+		}
+	})
+
 	t.Run("D with the AI vetter's reason on a review", func(t *testing.T) {
 		a, e, id := reviewDenied(t, "it uploads the token cache")
 		small(a)

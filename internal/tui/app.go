@@ -467,6 +467,9 @@ func (a *App) ask(prompt, ok string, onYes func()) {
 }
 
 func (a *App) modalDispatch(yes bool) (string, tea.Cmd) {
+	if a.item != nil {
+		a.item.reported = false // an answer is a key, and the report is on screen
+	}
 	if yes && a.onModal != nil {
 		a.onModal()
 	}
@@ -607,6 +610,7 @@ func helpPanel() chrome.HelpPanel {
 			{Key: scEnter, Desc: "Press button"},
 			{Key: "<d>", Desc: "Deny with a reason"},
 			{Key: "<D>", Desc: "Deny with the AI's reason"},
+			{Key: "<A>", Desc: "Approve"},
 			{Key: scEsc, Desc: "Close"},
 			{Key: "<j/k/pgdn>", Desc: descScroll},
 			{Key: scSection, Desc: "Prev/next section"},

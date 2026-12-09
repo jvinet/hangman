@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jvinet/hangman/internal/broker"
@@ -74,31 +75,48 @@ func waitVetFinal(t *testing.T, e *broker.Engine, id string) {
 	}
 }
 
-// Approve waits for the vetter: pressed while it reads, it asks first, with
-// focus on Cancel, so a double Enter can't approve past it.
+// Approve waits for the vetter: pressed while it reads, by its button or by
+// A, it asks first, with focus on Cancel, so pressing it twice can't approve
+// past the question: a second Enter answers Cancel, and the question ignores
+// a second A.
 func TestApproveWhileVettingAsksFirst(t *testing.T) {
-	a, e, ex, b := vettedApp(t)
-	id := submitTo(t, e)
-	<-b.calls // the read pass is running
-	a.Update(changedMsg{})
-	press(a, enter, tab, tab)
-	if a.item.buttons[a.item.focus] != btnApprove {
-		t.Fatalf("focus = %s", a.item.buttons[a.item.focus])
-	}
-	press(a, enter)
-	if !a.modal.Active() || a.modal.OKFocused() {
-		t.Fatalf("Approve while vetting: modal %v, OK focused %v", a.modal.Active(), a.modal.OKFocused())
-	}
-	press(a, enter)
-	if a.modal.Active() || status(e, id) != protocol.StatusPending {
-		t.Fatalf("Enter on the question approved: %s", status(e, id))
-	}
-	press(a, enter, tab, enter) // ask again, and this time say yes
-	if got := <-ex.started; got != id {
-		t.Fatalf("started %s", got)
-	}
-	if v := viewOf(t, e, id); !v.ApprovedBeforeVet || v.Status != protocol.StatusRunning || a.item != nil {
-		t.Fatalf("after approving unvetted: %s, before vet %v", v.Status, v.ApprovedBeforeVet)
+	for _, c := range []struct {
+		name    string
+		approve []tea.KeyPressMsg // from a review just opened
+		again   []tea.KeyPressMsg // after the question was answered Cancel
+	}{
+		{"the button", []tea.KeyPressMsg{tab, tab, enter}, []tea.KeyPressMsg{enter}},
+		{"A", []tea.KeyPressMsg{char('A')}, []tea.KeyPressMsg{char('A')}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, e, ex, b := vettedApp(t)
+			id := submitTo(t, e)
+			<-b.calls // the read pass is running
+			a.Update(changedMsg{})
+			press(a, enter)
+			press(a, c.approve...)
+			if !a.modal.Active() || a.modal.OKFocused() {
+				t.Fatalf("approving while vetting: modal %v, OK focused %v", a.modal.Active(), a.modal.OKFocused())
+			}
+			press(a, c.approve[len(c.approve)-1])
+			if status(e, id) != protocol.StatusPending {
+				t.Fatalf("pressing it twice approved past the question: %s", status(e, id))
+			}
+			if a.modal.Active() {
+				press(a, enter) // on Cancel
+			}
+			if a.modal.Active() || status(e, id) != protocol.StatusPending {
+				t.Fatalf("Enter on the question approved: %s", status(e, id))
+			}
+			press(a, c.again...) // ask again, and this time say yes
+			press(a, tab, enter)
+			if got := <-ex.started; got != id {
+				t.Fatalf("started %s", got)
+			}
+			if v := viewOf(t, e, id); !v.ApprovedBeforeVet || v.Status != protocol.StatusRunning || a.item != nil {
+				t.Fatalf("after approving unvetted: %s, before vet %v", v.Status, v.ApprovedBeforeVet)
+			}
+		})
 	}
 }
 
@@ -126,6 +144,104 @@ func TestReportSendsFocusBackToClose(t *testing.T) {
 	if a.item != nil || status(e, id) != protocol.StatusPending {
 		t.Fatalf("Enter after the report: %s", status(e, id))
 	}
+}
+
+// finishVet answers both of the AI vetter's passes on a request whose read
+// pass is running, with nothing to deny, and waits until the vet has ended.
+func finishVet(t *testing.T, e *broker.Engine, b *chanBackend, id string) {
+	t.Helper()
+	b.answers <- `{"summary": "lists files", "effects": [], "decoded": [],
+		"warnings": [{"where": "argv", "text": "WARNING-MARKER"}]}`
+	<-b.calls
+	b.answers <- `{"mismatches": [], "deny": false, "deny_reason": ""}`
+	waitVetFinal(t, e, id)
+}
+
+// wantStarted checks that the request is running, approved, and that the
+// executor started it.
+func wantStarted(t *testing.T, e *broker.Engine, ex blockingExec, id string) {
+	t.Helper()
+	if s := status(e, id); s != protocol.StatusRunning {
+		t.Fatalf("the request is %s, want %s", s, protocol.StatusRunning)
+	}
+	if got := <-ex.started; got != id {
+		t.Fatalf("started %s, want %s", got, id)
+	}
+}
+
+// A report drawn after the operator's last key in the review stops the
+// first A after it, as it sends focus on Approve back to Close: that A may
+// have been meant for before the report, to ask about approving unvetted.
+// The next A approves, and so does an A after any other key, an A in a
+// review opened after the report, and an A after answering a question asked
+// over the review.
+func TestFirstAAfterAReportApprovesNothing(t *testing.T) {
+	// reported opens a review while the vetter reads, then draws its report.
+	reported := func(t *testing.T) (*App, *broker.Engine, blockingExec, string) {
+		t.Helper()
+		a, e, ex, b := vettedApp(t)
+		id := submitTo(t, e)
+		<-b.calls
+		a.Update(changedMsg{})
+		press(a, enter)
+		finishVet(t, e, b, id)
+		a.Update(changedMsg{})
+		if !strings.Contains(ansi.Strip(a.item.vp.GetContent()), "WARNING-MARKER") {
+			t.Fatal("the review didn't redraw with the report")
+		}
+		return a, e, ex, id
+	}
+
+	t.Run("A twice", func(t *testing.T) {
+		a, e, ex, id := reported(t)
+		code := viewOf(t, e, id).Code
+		press(a, char('A'))
+		if want := "not approved: the AI vetter just reported on " + code; status(e, id) != protocol.StatusPending ||
+			a.item == nil || a.modal.Active() || a.flash != want {
+			t.Fatalf("the first A after the report: %s, review open %v, question %v, status line %q, want %q",
+				status(e, id), a.item != nil, a.modal.Active(), a.flash, want)
+		}
+		press(a, char('A'))
+		wantStarted(t, e, ex, id)
+		if a.item != nil || a.flash != "approved "+code {
+			t.Fatalf("after the second A: review open %v, status line %q", a.item != nil, a.flash)
+		}
+	})
+
+	t.Run("another key, then A", func(t *testing.T) {
+		a, e, ex, id := reported(t)
+		press(a, char('j'), char('A'))
+		wantStarted(t, e, ex, id)
+	})
+
+	t.Run("a review opened after the report", func(t *testing.T) {
+		a, e, ex, b := vettedApp(t)
+		id := submitTo(t, e)
+		<-b.calls
+		finishVet(t, e, b, id)
+		a.Update(changedMsg{})
+		press(a, enter, char('A'))
+		wantStarted(t, e, ex, id)
+	})
+
+	t.Run("the report under the question", func(t *testing.T) {
+		a, e, ex, b := vettedApp(t)
+		id := submitTo(t, e)
+		<-b.calls
+		a.Update(changedMsg{})
+		press(a, enter, char('A'))
+		finishVet(t, e, b, id)
+		a.Update(changedMsg{})
+		if !a.modal.Active() {
+			t.Fatal("the report closed the question")
+		}
+		press(a, tab, enter) // approve unvetted: the broker refuses, the vetter has reported
+		if status(e, id) != protocol.StatusPending || !strings.Contains(a.flash, broker.ErrVetReported.Error()) {
+			t.Fatalf("approving unvetted after the report: %s, status line %q", status(e, id), a.flash)
+		}
+		press(a, char('A'))
+		wantStarted(t, e, ex, id)
+	})
 }
 
 // reviewDenied returns a console with its review open on a pending request
@@ -400,7 +516,7 @@ func TestReviewNeverReassures(t *testing.T) {
 		},
 		{
 			"running", &vet.Result{State: vet.Running, StartedAt: time.Now()},
-			[]string{spinFrames[0] + " reading the payload (0s)", "Approve waits for the vetter"},
+			[]string{spinFrames[0] + " reading the payload (0s)", "Approve and A wait for the vetter"},
 			[]string{"⧗", "no reason to deny"},
 			0,
 		},
@@ -431,9 +547,9 @@ func TestReviewNeverReassures(t *testing.T) {
 			t.Errorf("%s: the review calls something safe:\n%s", tc.name, plain)
 		}
 		// The only approving the vetter's sections speak of is hangman's
-		// note that Approve waits for the vetter.
+		// note that Approve and A wait for the vetter.
 		section := plain[strings.Index(plain, "AI VETTER"):strings.Index(plain, "WHAT HANGMAN EXTRACTED")]
-		if n, m := strings.Count(strings.ToLower(section), "approv"), strings.Count(section, "Approve waits"); n != m {
+		if n, m := strings.Count(strings.ToLower(section), "approv"), strings.Count(section, "Approve and A wait"); n != m {
 			t.Errorf("%s: the vetter's sections speak of approving:\n%s", tc.name, section)
 		}
 	}

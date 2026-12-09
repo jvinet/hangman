@@ -648,9 +648,10 @@ pending, Close and Kill while it runs, and Close after that. Focus starts on
 Close, so a double `enter` opens and closes a request and can never approve it.
 Deny asks for a reason, which goes back to the agent, and so does `d`. `D`
 denies with the AI vetter's reason instead, the one beside `✗ DENY`, without
-asking; when the vetter gave none, `D` asks for one, like `d`. Kill asks you to
-confirm, then stops every process the command started. While the AI vetter is
-still reading a request, Approve asks first, with focus on Cancel.
+asking; when the vetter gave none, `D` asks for one, like `d`. `A` does what
+Approve does. Kill asks you to confirm, then stops every process the command
+started. While the AI vetter is still reading a request, Approve and `A` ask
+first, with focus on Cancel.
 
 ### The AI vetter
 
@@ -706,10 +707,13 @@ when nothing was found.
 While the vetter reads, the review shows a spinner and how long it has been
 reading.
 
-Approve waits for the vetter. Pressed while it reads, Approve asks whether to
-approve without the report; the audit log then records that the approval came
-first. If the report arrives while you're on Approve, focus goes back to Close,
-so read it before you press again.
+Approve waits for the vetter. Pressed while it reads, Approve (or `A`) asks
+whether to approve without the report; the audit log then records that the
+approval came first. If the report arrives while you're on Approve, focus goes
+back to Close, so read it before you press again. In the same way, the first
+`A` after a report arrives approves nothing, unless you pressed another key in
+the review since: the status line says the vetter just reported, and the next
+`A` approves.
 
 The backends are Claude Code in print mode (`claude -p`, on a Claude
 subscription), run as a `hangman-vetter` account with no tools, and any
@@ -736,6 +740,7 @@ rebuilds the manifest.
 | `enter`                | In a review: press the focused button                                                 |
 | `d`                    | In a review: deny a pending request, with a reason that goes back to the agent        |
 | `D`                    | In a review: deny with the AI vetter's reason; with none, ask for one, as `d` does    |
+| `A`                    | In a review: approve a pending request, as Approve does                               |
 | `esc`                  | Close the review or the tool manifest                                                 |
 | `2`, `:tools`          | The tool manifest; `r` rebuilds it, and `1` or `esc` goes back                        |
 | `:clear`               | Take the finished requests off the list; the audit log keeps them                     |
@@ -745,8 +750,9 @@ rebuilds the manifest.
 | `ctrl-c`               | Quit. With requests open, it asks first: pending ones expire, running ones are killed |
 
 `1`, `2`, `:`, `?`, `ctrl-e` and `ctrl-g` work in every view, a review
-included; `1` and `2` close the review. There is no key that approves on its
-own, and no HTTP route that approves, denies or lists requests.
+included; `1` and `2` close the review. `A` is the only key that approves on
+its own, and only in a review, and there is no HTTP route that approves,
+denies or lists requests.
 
 ### Notifications
 
@@ -1050,6 +1056,15 @@ broker's own account (`run_as = ""`, for testing only):
 - Claude Code's confinement, in 2.1.331: asked to read a planted file, with
   `--tools ""` it couldn't, and with `--tools Read` it read it and gave the
   word.
+- `A` in a review, with `hangman serve` in a tmux 3.8 server on vm-dev and
+  the `openai` backend pointed at a local stub that held its read pass until
+  told to answer. Pressed while the vet ran, `A` asked first; a second `A`
+  left the question open and the request pending, and Esc closed it. The
+  report then arrived with the review open: the first `A` after it said
+  `not approved: the AI vetter just reported on WDYN`, and the second
+  approved, ran the command, and the client exited 0. On a request the
+  vetter had reported on before its review opened, one `A` approved. The
+  help listed `<A> Approve`.
 
 Not tested yet:
 

@@ -255,7 +255,11 @@ Each of these answers a measured `systemd-run` behavior (systemd 262, vm-dev):
   stdin as bytes, which python decodes by its declaration, so the CALLS and
   IMPORTS include what such a line hides.
 - The review's buttons are Close, Deny, Approve, and focus always starts on
-  Close. No key approves on its own. A test pins both.
+  Close, so a double Enter can't approve. The one key that approves on its
+  own is `A`, in the review of a pending request: the operator chose it on
+  2026-12-08, beside `D`. It does what Approve does, so while the AI vetter
+  reads, it asks first, with focus on Cancel, and the question ignores a
+  second `A`. Tests pin each.
 - The request list fits every terminal from 57 columns (52 with vetting off).
   It gives the description at least 20 cells by sparing, in a fixed order,
   columns the review shows anyway: HOST, KIND, then CALLS and SESSION
@@ -366,7 +370,14 @@ recommends approving.
   `ErrVetPending`, and the TUI asks, focus on Cancel. `ApproveUnvetted` approves
   and records `approved_before`, and is refused with `ErrVetReported` if the
   report arrived while the question was open. A report that arrives while the
-  review is open sends focus back to Close.
+  review is open sends focus back to Close, so an Enter meant for before it
+  can't approve past it. `A` has no focus to reset, so the first `A` after a
+  report that was drawn since the operator's last key in the review, or
+  answer to a question asked over it, approves nothing, and the status line
+  says the vetter just reported. A key can't tell how long the report has
+  been on screen: an operator who waits for the report without pressing
+  anything presses `A` twice. The operator chose that on 2026-12-08 over no
+  guard, and over a delay after the report, which a slow reaction outlasts.
 - **A queue.** At most `max_running` vets run at once. A request decided while
   its vet waited isn't vetted. A vet that has started runs to the end even if
   the request is decided meanwhile, so the audit log shows what it said.

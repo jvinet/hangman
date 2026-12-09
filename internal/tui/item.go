@@ -45,6 +45,10 @@ type itemView struct {
 	// vetting is whether the AI vetter was still reading the request when
 	// the review was last drawn.
 	vetting bool
+	// reported is whether the AI vetter's report was drawn after the
+	// operator's last key in the review or in a question asked over it: an
+	// A pressed now may have been meant for before the report.
+	reported bool
 }
 
 func (a *App) find(id string) *broker.View {
@@ -99,10 +103,14 @@ func (a *App) refreshItem() {
 		it.buttons, it.focus = buttons, 0
 	}
 	// A report that arrives while the review is open sends focus back to
-	// Close, so an Enter meant for before it can't approve past it.
-	if it.vetting && !vetting(v) && v.Status == protocol.StatusPending && it.focus != 0 {
-		it.focus = 0
-		a.setFlash(chrome.LevelInfo, "the AI vetter reported on %s: focus is back on Close", it.code)
+	// Close, so an Enter meant for before it can't approve past it, and
+	// stops the A pressed next, unless another key comes first (approveKey).
+	if it.vetting && !vetting(v) && v.Status == protocol.StatusPending {
+		it.reported = true
+		if it.focus != 0 {
+			it.focus = 0
+			a.setFlash(chrome.LevelInfo, "the AI vetter reported on %s: focus is back on Close", it.code)
+		}
 	}
 	it.vetting = vetting(v)
 	built := a.engine.Manifest().Built
@@ -124,6 +132,8 @@ func (a *App) refreshItem() {
 
 func (a *App) itemKey(msg tea.KeyPressMsg) tea.Cmd {
 	it := a.item
+	reported := it.reported
+	it.reported = false
 	switch msg.String() {
 	case keyEsc, "q":
 		a.item = nil
@@ -140,6 +150,10 @@ func (a *App) itemKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "D":
 		if v := a.openPending(); v != nil {
 			return a.denyWithVetterReason(v)
+		}
+	case "A":
+		if a.openPending() != nil {
+			return a.approveKey(reported)
 		}
 	default:
 		it.scroll(msg.String())
@@ -228,8 +242,22 @@ const (
 	noVetterPlaceholder = "the AI gave no reason: yours goes back to the agent"
 )
 
+// approveKey is A, the one key that approves on its own: it does what
+// Approve does, so while the AI vetter reads, it asks first. A report that
+// arrives while the review is open sends focus on Approve back to Close,
+// since an Enter meant for before it mustn't approve past it. For the same
+// reason, the first A after the report approves nothing, unless another key
+// in the review or an answer to a question over it came between: reported.
+func (a *App) approveKey(reported bool) tea.Cmd {
+	if reported {
+		a.setFlash(chrome.LevelWarn, "not approved: the AI vetter just reported on %s", a.item.code)
+		return nil
+	}
+	return a.approve()
+}
+
 // openPending is the open review's request while it is pending, and nil
-// once it isn't: d and D deny only a pending request.
+// once it isn't: d, D and A act only on a pending request.
 func (a *App) openPending() *broker.View {
 	if v := a.find(a.item.id); v != nil && v.Status == protocol.StatusPending {
 		return v
