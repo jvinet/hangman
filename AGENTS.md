@@ -81,8 +81,15 @@ agreement, not a code review alone.
 - **No route approves.** The HTTP API serves only submit, get/long-poll,
   cancel-while-pending and the tool manifest. Approving, denying and killing
   exist only as engine methods the TUI calls.
-- **Focus never starts on Approve**, and no key approves on its own.
-  `TestDoubleEnterNeverApproves` pins it.
+- **Focus never starts on Approve**, so a double Enter can't approve
+  (`TestDoubleEnterNeverApproves`). The one key that approves on its own is
+  `A`, in the review of a pending request, chosen by the operator on
+  2026-12-08 (`TestAApproves`). It does what Approve does: while the AI
+  vetter reads, it asks first, and the question ignores a second `A`
+  (`TestApproveWhileVettingAsksFirst`). A report that arrives while the
+  review is open sends focus on Approve back to Close, and stops the first
+  `A` after it unless another key in the review came between
+  (`TestFirstAAfterAReportApprovesNothing`).
 - **Nothing is approved on a screen that doesn't show it.** On a terminal
   smaller than the frame, the console shows only a notice, and no key or
   paste reaches a request, a bar or a question: only ctrl-c with nothing

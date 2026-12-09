@@ -140,6 +140,36 @@ func TestDoubleEnterNeverApproves(t *testing.T) {
 	}
 }
 
+// A in a review does what Approve does, and only there: in the request list,
+// and on a request that is no longer pending, it does nothing.
+func TestAApproves(t *testing.T) {
+	a, e, ex := newApp(t)
+	id := submitTo(t, e)
+	a.Update(changedMsg{})
+	press(a, char('A'))
+	if status(e, id) != protocol.StatusPending || a.item != nil || a.flash != "" {
+		t.Fatalf("A in the list: %s, review open %v, status line %q", status(e, id), a.item != nil, a.flash)
+	}
+	press(a, enter, char('A'))
+	if s := status(e, id); s != protocol.StatusRunning {
+		t.Fatalf("A in the review left the request %s", s)
+	}
+	if got := <-ex.started; got != id {
+		t.Fatalf("started %s", got)
+	}
+	code := a.find(id).Code
+	if a.item != nil || a.flash != "approved "+code {
+		t.Fatalf("after A: review open %v, status line %q", a.item != nil, a.flash)
+	}
+	a.Update(changedMsg{})
+	a.flash = ""
+	press(a, enter, char('A'))
+	if a.item == nil || a.modal.Active() || a.flash != "" || status(e, id) != protocol.StatusRunning {
+		t.Fatalf("A on a running request: review open %v, question %v, status line %q, %s",
+			a.item != nil, a.modal.Active(), a.flash, status(e, id))
+	}
+}
+
 func TestReviewShowsEscapedPayload(t *testing.T) {
 	a, e, _ := newApp(t)
 	req := protocol.Request{

@@ -223,6 +223,14 @@ func helpKeyChecks() map[string]func(*testing.T) {
 				t.Fatal("with no reason from the AI, D didn't ask for one")
 			}
 		},
+		"REVIEW <A>": func(t *testing.T) {
+			a, id := openView(t, "review")
+			press(a, char('A'))
+			wantView(t, a, "requests")
+			if s := status(a.engine, id); s != protocol.StatusRunning {
+				t.Fatalf("the request is %s, want %s", s, protocol.StatusRunning)
+			}
+		},
 		"REVIEW <esc>": func(t *testing.T) {
 			a, _ := openView(t, "review")
 			press(a, esc)

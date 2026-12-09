@@ -88,7 +88,7 @@ remind = "0s"
 # unless you deny with D, which sends its deny reason as yours. It
 # only warns, or recommends denying: it never approves or recommends
 # approving, and "nothing found" doesn't mean safe. While it reads, Approve
-# asks you before approving without the report.
+# and A ask you before approving without the report.
 #
 # backend is "claude" (Claude Code in print mode, on a Claude subscription)
 # or "openai" (an OpenAI-compatible chat completions endpoint). Unset, the
