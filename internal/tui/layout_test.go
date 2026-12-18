@@ -83,36 +83,44 @@ func squash(s string) string {
 // Every row of the review fits the pane, and still shows all of its text.
 // The pane cuts a row wider than itself, and nothing scrolls it sideways,
 // so the end of a row that didn't fit would be hidden from the operator:
-// the CALLS, the variables, the session, the SHA-256.
+// the CALLS, the variables, the session, the SHA-256. A failed request has
+// no exit status, and its OUTCOME row draws the reason in its place, so a
+// reason too wide for the pane is checked there as well.
 func TestReviewRowsFitTheWidth(t *testing.T) {
 	a, _, _ := newApp(t)
-	v := longView()
-	texts := []string{
-		v.Host, v.Session.Name, v.Session.ID, v.Description, v.Reason, v.AuxFiles[0].Name, v.SHA256,
-		v.Analysis.Variables[0], v.Analysis.Variables[1], v.Analysis.Flags[0].Detail,
-		v.Vet.Answers[0].Model, v.Vet.Notices[0], v.Vet.Account.Summary, v.Vet.Account.Effects[0].Target,
-		v.Vet.Account.Effects[0].Where, v.Vet.Account.Decoded[0].Text, v.Vet.Account.Warnings[0].Text,
-		v.Vet.Account.Warnings[0].Where, v.Vet.Comparison.Mismatches[0].Claim,
-		v.Vet.Comparison.Mismatches[0].Actual, v.Vet.CommentsKept[0], v.Outcome.Redactions[0].Rule,
-		v.Vet.Comparison.DenyReason,
-	}
-	for _, list := range [][]string{v.Analysis.Calls, v.Analysis.Profiles, v.Analysis.Contexts} {
-		texts = append(texts, list...)
-	}
-	// 26 is the narrowest review hangman draws, at any terminal width.
-	for _, width := range []int{26, 40, 57, 80, 121} {
-		body := a.itemBody(v, width)
-		for i, row := range strings.Split(body, "\n") {
-			if w := ansi.StringWidth(row); w > width {
-				t.Errorf("width %d: row %d is %d cells: %q", width, i, w, ansi.Strip(row))
+	failed := longView()
+	failed.Status, failed.Outcome.Retcode = protocol.StatusFailed, nil
+	failed.Reason = prose("reason") + " " + token("reasontoken")
+	for _, v := range []*broker.View{longView(), failed} {
+		t.Run(string(v.Status), func(t *testing.T) {
+			texts := []string{
+				v.Host, v.Session.Name, v.Session.ID, v.Description, v.Reason, v.AuxFiles[0].Name, v.SHA256,
+				v.Analysis.Variables[0], v.Analysis.Variables[1], v.Analysis.Flags[0].Detail,
+				v.Vet.Answers[0].Model, v.Vet.Notices[0], v.Vet.Account.Summary, v.Vet.Account.Effects[0].Target,
+				v.Vet.Account.Effects[0].Where, v.Vet.Account.Decoded[0].Text, v.Vet.Account.Warnings[0].Text,
+				v.Vet.Account.Warnings[0].Where, v.Vet.Comparison.Mismatches[0].Claim,
+				v.Vet.Comparison.Mismatches[0].Actual, v.Vet.CommentsKept[0], v.Outcome.Redactions[0].Rule,
+				v.Vet.Comparison.DenyReason,
 			}
-		}
-		all := squash(ansi.Strip(body))
-		for _, text := range texts {
-			if !strings.Contains(all, squash(text)) {
-				t.Errorf("width %d: the review doesn't show all of %.30q…", width, text)
+			for _, list := range [][]string{v.Analysis.Calls, v.Analysis.Profiles, v.Analysis.Contexts} {
+				texts = append(texts, list...)
 			}
-		}
+			// 26 is the narrowest review hangman draws, at any terminal width.
+			for _, width := range []int{26, 40, 57, 80, 121} {
+				body := a.itemBody(v, width)
+				for i, row := range strings.Split(body, "\n") {
+					if w := ansi.StringWidth(row); w > width {
+						t.Errorf("width %d: row %d is %d cells: %q", width, i, w, ansi.Strip(row))
+					}
+				}
+				all := squash(ansi.Strip(body))
+				for _, text := range texts {
+					if !strings.Contains(all, squash(text)) {
+						t.Errorf("width %d: the review doesn't show all of %.30q…", width, text)
+					}
+				}
+			}
+		})
 	}
 }
 
