@@ -215,6 +215,85 @@ func TestReviewNamesTheRequestsHost(t *testing.T) {
 	}
 }
 
+// A command hangman stopped, or never started, has no exit status. The
+// OUTCOME row is where the operator looks for one, so it says why there is
+// none, not only how long the command ran. The reason can quote an error
+// that names the agent's program, so it is escaped there as at the top.
+func TestOutcomeSaysWhyThereIsNoExitCode(t *testing.T) {
+	a, _, _ := newApp(t)
+	start := time.Date(2026, 12, 18, 15, 29, 46, 0, time.UTC)
+	code := 3
+	for _, c := range []struct {
+		name    string
+		status  protocol.Status
+		reason  string
+		outcome broker.Outcome
+		ran     time.Duration // 0: it never started
+		want    string
+	}{
+		{
+			"exited", protocol.StatusCompleted, "",
+			broker.Outcome{Retcode: &code},
+			1500 * time.Millisecond, "exit 3 · ran 1.5s",
+		},
+		{
+			"signaled", protocol.StatusCompleted, "",
+			broker.Outcome{Signal: "SIGKILL"},
+			1500 * time.Millisecond, "ended by SIGKILL · ran 1.5s",
+		},
+		{
+			"timed out", protocol.StatusFailed, "timed out after 5m0s",
+			broker.Outcome{Stdout: "partial\n"},
+			5*time.Minute + 150*time.Millisecond, "timed out after 5m0s · no exit code · ran 5m0.15s",
+		},
+		{
+			"killed", protocol.StatusFailed, "killed by the operator",
+			broker.Outcome{},
+			12 * time.Second, "killed by the operator · no exit code · ran 12s",
+		},
+		{
+			"never started", protocol.StatusFailed, "killed by the operator before it started",
+			broker.Outcome{},
+			0, "killed by the operator before it started · no exit code",
+		},
+		{
+			"escaped", protocol.StatusFailed, "could not run the command: \x1b[2Jboom",
+			broker.Outcome{},
+			0, `could not run the command: \x1b[2Jboom · no exit code`,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := &broker.View{
+				Code: "ABCD", Kind: protocol.KindBash, Status: c.status, Reason: c.reason,
+				Host: "host-1", Script: "true\n", Outcome: &c.outcome,
+			}
+			if c.ran > 0 {
+				v.StartedAt, v.FinishedAt = start, start.Add(c.ran)
+			}
+			body := a.itemBody(v, 100)
+			if got := outcomeRow(t, body); got != c.want {
+				t.Errorf("OUTCOME row %q, want %q", got, c.want)
+			}
+			if strings.Contains(body, "\x1b[2J") {
+				t.Error("raw control bytes reached the screen")
+			}
+		})
+	}
+}
+
+// outcomeRow is the row under the review's OUTCOME heading, without colors.
+func outcomeRow(t *testing.T, body string) string {
+	t.Helper()
+	lines := strings.Split(ansi.Strip(body), "\n")
+	for i, l := range lines[:len(lines)-1] {
+		if strings.TrimSpace(l) == "OUTCOME" {
+			return strings.TrimSpace(lines[i+1])
+		}
+	}
+	t.Fatalf("the review has no OUTCOME heading:\n%s", ansi.Strip(body))
+	return ""
+}
+
 // The review's status is green while a request runs, the color the list
 // gives a running request's row, and a completed one is not.
 func TestReviewStatusIsGreenWhileRunning(t *testing.T) {

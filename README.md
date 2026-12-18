@@ -625,7 +625,9 @@ shows:
   output wraps onto a row marked `↪`.
 - OUTCOME, once the command has run: its exit status or signal, how long it ran,
   whether the output was truncated or redacted, and STDOUT and STDERR as vm-dev
-  got them (the first 2000 lines of each).
+  got them (the first 2000 lines of each). A command hangman stopped at its
+  timeout or on a kill, or never started, has no exit status, and the row says
+  why: `timed out after 5m0s · no exit code · ran 5m0.15s`.
 
 `]` brings the next section of the review to its top, and `[` the previous
 one, the way mdterm moves between headings. A section starts under each rule,

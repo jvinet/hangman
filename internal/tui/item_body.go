@@ -140,6 +140,14 @@ func (a *App) bodyOutcome(b *body, v *broker.View) {
 		parts = append(parts, fmt.Sprintf("exit %d", *o.Retcode))
 	case o.Signal != "":
 		parts = append(parts, "ended by "+o.Signal)
+	default:
+		// hangman stopped the command at its timeout or on a kill, or never
+		// started it, so it left no exit status. The reason says which; it
+		// sits at the top too, but this is the row read for the exit code.
+		if v.Reason != "" {
+			parts = append(parts, v.Reason)
+		}
+		parts = append(parts, "no exit code")
 	}
 	if !v.StartedAt.IsZero() && !v.FinishedAt.IsZero() {
 		parts = append(parts, "ran "+v.FinishedAt.Sub(v.StartedAt).Round(10*time.Millisecond).String())
