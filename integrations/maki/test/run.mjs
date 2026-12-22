@@ -404,6 +404,25 @@ const cases = [
 		],
 	},
 	{
+		// The sleep never ends: what stops it is the timeout the model gave.
+		name: "a command that only mentions hangman run keeps its timeout, and runs from code",
+		steps: [bash("echo 'docs: hangman run'; exec sleep infinity", { timeout: 1 }), code(`print(await bash(command="echo 'hangman run' | grep -c 'hangman run'"))`)],
+		check: (r) => [
+			[/timed out after 1s/.test(r.results[0]), `maki stopped it at its timeout: ${r.results[0]}`],
+			[r.results[1]?.trim() === "1", `the code's command ran: ${r.results[1]}`],
+		],
+	},
+	{
+		name: "a hangman that can't say which commands wait blocks every bash call",
+		shell: null,
+		hangman: `#!/bin/sh\n[ "$2" = --json ] && { echo '{"to": "local"}'; exit 0; }\nexec "${hangmanBin}" "$@"\n`,
+		steps: [bash("kubectl version --client")],
+		check: (r) => [
+			[r.results[0]?.includes("is older than its maki plugin"), `the model was told: ${r.results[0]}`],
+			[!r.kubectlRan, "the command did not run"],
+		],
+	},
+	{
 		name: "a broken routing config blocks every bash call and web fetch",
 		config: `${rules}\n[route.extra]\nx = 1\n`,
 		steps: (internal) => [bash("echo hi"), { tool: "webfetch", args: { url: internal.url } }],

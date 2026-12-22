@@ -20,8 +20,10 @@
 --   passes: 90 s, or the 15 minutes that the <hangman> section says to give.
 --   The section says it, not HANGMAN_WAIT, which would reach the commands no
 --   plugin sees too: one in a script file, and one typed with `!`, which maki
---   kills after 2 and 5 minutes. code_execution cuts its calls short whatever their timeout says
---   here, so from there such a call is denied.
+--   kills after 2 and 5 minutes. From code_execution a call has the script's
+--   timeout, 30 s by default, unless the code gives it one: no layer can raise
+--   it, so from there such a call is denied. hangman route says which commands
+--   call them (waits), so one that only mentions them keeps its own timeout.
 -- - The system prompt, a subagent's included, gets a <hangman> section: how to
 --   use hangman, the routing rules and what vm-ops has (hangman tools).
 --
@@ -117,7 +119,9 @@ local function broken_rules(limit)
 end
 
 -- Asks hangman route where a command runs. Returns nil when it runs here, and
--- otherwise the reason it can't, which is written for the agent.
+-- otherwise the reason it can't, which is written for the agent. When it runs
+-- here, the second value says whether it waits for the operator: nil when
+-- hangman is from before it could say.
 local function refusal(args, limit, input)
   local broken = broken_rules(limit)
   if broken then
@@ -131,7 +135,7 @@ local function refusal(args, limit, input)
   local decision = (r.exit_code == 0 or r.exit_code == 1) and maki.json.decode(r.stdout)
   if type(decision) == "table" then
     if decision.to == "local" and r.exit_code == 0 then
-      return nil
+      return nil, decision.waits
     end
     if decision.to == "hangman" or decision.to == "blocked" then
       return decision.reason or "Blocked by hangman: " .. decision.to
@@ -169,17 +173,21 @@ judge("bash", function(input, ctx, limit)
   if type(command) ~= "string" then
     return "Blocked by hangman: this bash call has no command for hangman route to read."
   end
-  local why = refusal({ "--bash", "-" }, limit, command)
+  local why, waits = refusal({ "--bash", "-" }, limit, command)
   if why then
     return why
   end
-  -- A command that only mentions one of these gets a long timeout too, which
-  -- does it no harm.
-  if command:find("hangman%s+run") or command:find("hangman%s+wait") then
+  if waits == nil then
+    return "Blocked by hangman: "
+      .. HANGMAN
+      .. " is older than its maki plugin: it can't say which commands wait for the operator. "
+      .. "Tell the user to install hangman from the checkout that the plugin is in."
+  end
+  if waits then
     -- Calls made from code get their whole output.
     if ctx.output_mode == "full" then
-      return "Blocked by hangman: code_execution stops a command before the operator can answer, "
-        .. "so hangman run and hangman wait don't run from code. Call the bash tool directly."
+      return "Blocked by hangman: hangman run and hangman wait don't run from code_execution, which stops a call "
+        .. "after 30 seconds unless told otherwise, and the operator can take longer. Call the bash tool directly."
     end
     input.timeout = math.max(tonumber(input.timeout) or 0, HANGMAN_CALL_SECS)
   end

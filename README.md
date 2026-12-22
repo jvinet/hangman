@@ -521,9 +521,9 @@ Then restart maki.
   client stops by itself once its `--wait` passes. The `<hangman>` section has
   the agent give `--wait 15m`. The agent waits meanwhile. Ctrl+B moves the call to the background, or the agent starts it there
   (`background: true`), and gets the result as a message.
-- `code_execution` stops the calls it makes after 30 seconds by default,
-  whatever the plugin says. So a `hangman run` is refused there, and the agent
-  is told to call the bash tool directly.
+- `code_execution` stops the calls it makes after 30 seconds, unless the code
+  gives them longer, and the plugin can't raise that. So a `hangman run` is
+  refused there, and the agent is told to call the bash tool directly.
 - Stopping a waiting `hangman run` withdraws its request. maki stops commands
   with SIGKILL alone: on Esc Esc, `/new`, `/reload` and quitting, when you or
   the agent stop a background task, and when `maki -p` is interrupted. So the
@@ -1173,7 +1173,9 @@ broker's own account (`run_as = ""`, for testing only):
   carries the rules; a kubectl call with no `--context` is denied; a webfetch of
   a vm-ops host is denied before it connects; a `hangman run` and a
   `hangman wait` given a timeout of 1 second outlast it, and exit 75 when their
-  `--wait` passes; one made from code is refused, and nothing is submitted; and a broken config, no hangman, a
+  `--wait` passes; one made from
+  code is refused, and nothing is submitted; a command that only mentions
+  `hangman run` keeps its own timeout; and a broken config, no hangman, a
   `hangman route` that hangs, and an answer the plugin can't use each deny the
   call. With plugins off, or the plugin's link leading nowhere, the backstop
   stopped the command, and it labeled the agent's request maki. SIGINT on
