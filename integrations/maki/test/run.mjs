@@ -143,9 +143,10 @@ async function stubModel() {
 /**
  * A broker that records what it gets. A request stays pending: a long-poll is
  * answered when its wait is up, as the real broker does, or at once with
- * answer, a request's final state, when there is one.
+ * answer, a request's final state, when there is one. tools is the manifest:
+ * none by default, and null for a broker that never sends it.
  */
-async function fakeBroker(answer) {
+async function fakeBroker(answer, tools) {
 	const calls = watched();
 	const posts = [];
 	const server = http.createServer((req, res) => {
@@ -166,7 +167,8 @@ async function fakeBroker(answer) {
 			} else if (req.method === "DELETE") {
 				reply(200, { id, status: "canceled" });
 			} else if (url.pathname === "/v1/tools") {
-				reply(503, { error: "no manifest in this test" });
+				if (tools) reply(200, tools);
+				else if (tools === undefined) reply(503, { error: "no manifest in this test" });
 			} else if (answer) {
 				reply(200, { id, ...answer });
 			} else {
@@ -209,14 +211,14 @@ function write(file, body, mode) {
  * function of the internal host that returns one. plugin: what the package
  * link points at; shell: what BASH_ENV names in maki's .env; either can be
  * null, to leave that part out. args, env: more for maki; answer: the
- * broker's, to every long-poll; hangman: a script to run as HANGMAN_BIN;
+ * broker's, to every long-poll; tools: its manifest; hangman: a script to run as HANGMAN_BIN;
  * during: what to do while the prompt runs; after: what to wait for once maki
  * has exited.
  */
-async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, hangman, during, after }) {
+async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, during, after }) {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hangman-maki-test-")));
 	const model = await stubModel();
-	const broker = await fakeBroker(answer);
+	const broker = await fakeBroker(answer, tools);
 	const internal = await internalHost();
 	const at = (...p) => path.join(tmp, ...p);
 	let child;
@@ -529,6 +531,22 @@ const cases = [
 		check: (r) => [
 			[r.kubectlRan && r.results[0] === `stub ${prodCall}`, `kubectl ran here, with nothing else said: ${r.results[0]}`],
 			[!/BASH_ENV|hangman/.test(r.stderr), `maki said nothing either: ${r.stderr}`],
+		],
+	},
+	{
+		name: "the section has the broker's tools",
+		steps: [],
+		tools: { built_at: "2026-01-02T03:04:05Z", tools: [{ name: "kubectl", path: "/usr/bin/kubectl", version: "Client Version: v1.2.3" }] },
+		check: (r) => [[r.system.includes("Client Version: v1.2.3"), `the system prompt lists kubectl: ${r.system.slice(r.system.indexOf("What a request finds there"))}`]],
+	},
+	{
+		// maki waits for the section before it starts, so the limit is short.
+		name: "a broker that never sends its tools holds maki up for 3 seconds, and the section says what to run",
+		steps: [bash("echo local-ok")],
+		tools: null,
+		check: (r) => [
+			[r.system.includes("(hangman tools failed: stopped after 3.0s") && r.system.includes("run it before your first request)"), `the system prompt says so: ${r.system.slice(r.system.indexOf("What a request finds there"))}`],
+			[r.results[0] === "local-ok", `the command ran: ${r.results[0]}`],
 		],
 	},
 	{

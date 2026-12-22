@@ -42,7 +42,9 @@ end
 
 local HANGMAN = env("HANGMAN_BIN", "hangman")
 local ROUTE_TIMEOUT_MS = 10000
-local TOOLS_TIMEOUT_MS = 20000
+-- A broker that is off never answers, and maki waits for the section before it
+-- starts: `maki -p` on every run. One that is on answers in milliseconds.
+local TOOLS_TIMEOUT_MS = 3000
 -- Longer than any request takes: the client's own limit, --wait, is the one that
 -- counts.
 local HANGMAN_CALL_SECS = 24 * 60 * 60

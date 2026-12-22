@@ -1194,8 +1194,8 @@ broker's own account (`run_as = ""`, for testing only):
   left the client alive; a `hangman run` moved to the background with
   Ctrl+B, and one started there, brought the denial back as a message; a config
   fixed in mid-session reached the model with the next prompt; and after
-  `/reload` the plugin still denied. With a broker that never answered, a
-  session's first prompt reached the model after 20 seconds. `maki acp` denied
+  `/reload` the plugin still denied. With a broker that never answers, a
+  session's first prompt waits 3 seconds for `hangman tools`. `maki acp` denied
   the command too, with the section in its system prompt.
 - maki 0.8.2 with probe plugins: a layer that throws, one that returns nil and a
   table, one whose `plugin.toml` lacks a permission, and one that hadn't
