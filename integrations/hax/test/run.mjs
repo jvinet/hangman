@@ -1,8 +1,9 @@
 // Tests integrations/hax/hangman-bash, the shell hax runs bash commands in.
 //
-// The first cases run the shell as hax does, `hangman-bash -c COMMAND`, with a
-// test config whose broker address is a closed port, and a stub hangman for
-// the failures the real one doesn't produce on demand. The rest run the real
+// The first cases run the shell as hax does, `hangman-bash -c COMMAND`, and as
+// maki's backstop does, as BASH_ENV, with a test config whose broker address
+// is a closed port, and a stub hangman for the failures the real one doesn't
+// produce on demand. The rest run the real
 // hax in one-shot mode: its mock provider scripts the bash calls, and a fake
 // broker on localhost stands in for vm-ops, so nothing reaches a model or the
 // real broker. Each case waits for a state (a request the broker saw, a
@@ -144,20 +145,26 @@ exec "${hangmanBin}" "$@"
 	};
 }
 
-/** Runs the shell with ARGS, its stdin closed as hax closes it. */
-function sh(fx, args, extra = {}) {
+/** Runs PROGRAM with ARGS and INPUT on its stdin, or none, as hax closes it. */
+function run(fx, program, args, extra, input) {
 	fs.rmSync(path.join(fx.tmp, "ran"), { force: true });
 	fs.rmSync(path.join(fx.tmp, "kubectl-ran"), { force: true });
-	const r = spawnSync(shell, args, {
+	const r = spawnSync(program, args, {
 		cwd: fx.tmp,
 		env: fx.env(extra),
 		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
+		input,
+		stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 		timeout: CASE_DEADLINE_MS,
 	});
 	fx.outputs.push(r.stdout + r.stderr);
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr, ran: fx.ran(), error: r.error };
 }
+
+/** Runs the shell with ARGS. */
+const sh = (fx, args, extra = {}) => run(fx, shell, args, extra);
+/** Runs bash with ARGS and the shell as its BASH_ENV, as maki runs a command. */
+const viaBashEnv = (fx, args, extra = {}, input) => run(fx, "bash", args, { BASH_ENV: shell, ...extra }, input);
 
 /** hangman route's own reason for COMMAND, under the good config. */
 function routeReason(fx, command) {
@@ -318,6 +325,68 @@ const shellCases = [
 			[[], ["-c"], ["-lc", touch(fx)], ["-c", touch(fx), "extra"], [touch(fx)]].flatMap((args) =>
 				notRun(sh(fx, args), "nothing was run"),
 			),
+	},
+	{
+		name: "as BASH_ENV, a local command runs in its own bash, with its arguments, stdin and exit status",
+		check: (fx) => {
+			const r = viaBashEnv(fx, ["-c", 'printf "%s|" "$0" "$@"; cat; exit 3', "name", "a b", "c"], {}, "from stdin");
+			return [[r.status === 3 && r.stdout === "name|a b|c|from stdin" && r.stderr === "", show(r)]];
+		},
+	},
+	{
+		name: "as BASH_ENV, it leaves nothing in that bash but the environment a command gets",
+		check: (fx) => {
+			// The : is for bash's own PIPESTATUS, set once a command has run.
+			const cmd = ':; compgen -v; compgen -A function; echo "options $-"';
+			const plain = spawnSync("bash", ["-c", cmd], { env: fx.env(), encoding: "utf8" }).stdout.split("\n");
+			const added = viaBashEnv(fx, ["-c", cmd]).stdout.split("\n").filter((l) => !plain.includes(l));
+			const values = viaBashEnv(fx, ["-c", 'echo "$HANGMAN_WAIT $HANGMAN_HARNESS"']);
+			const set = viaBashEnv(fx, ["-c", 'echo "$HANGMAN_WAIT $HANGMAN_HARNESS"'], { HANGMAN_WAIT: "2m", HANGMAN_HARNESS: "other" });
+			return [
+				[added.sort().join() === "HANGMAN_HARNESS,HANGMAN_WAIT", `it added: ${added}`],
+				[values.stdout === "15m maki\n", show(values)],
+				[set.stdout === "2m other\n", show(set)],
+			];
+		},
+	},
+	{
+		name: "as BASH_ENV, it blocks a command bound for hangman, and any command when routing is broken",
+		check: (fx) => [
+			...notRun(viaBashEnv(fx, ["-c", "kubectl --context prod get pods"]), 'kube context "prod" (route rule 1)'),
+			...notRun(viaBashEnv(fx, ["-c", touch(fx)], { XDG_CONFIG_HOME: path.join(fx.tmp, "failing") }), "routing is not working"),
+			...notRun(viaBashEnv(fx, ["-c", touch(fx)], { HANGMAN_BIN: "/nonexistent/hangman" }), "/nonexistent/hangman"),
+		],
+	},
+	{
+		name: "as BASH_ENV, it checks a bash that runs a command, not the ones that command starts, nor a script file's",
+		check: (fx) => {
+			const file = path.join(fx.tmp, "script.sh");
+			fs.writeFileSync(file, 'kubectl --context prod get pods\necho "script $1 ${BASH_ENV-unset}"\n');
+			const inner = viaBashEnv(fx, ["-c", `bash "${file}" inner; bash -c 'echo "\${BASH_ENV-unset}"'`]);
+			const direct = viaBashEnv(fx, [file, "direct"]);
+			return [
+				[inner.stdout === "script inner unset\nunset\n" && inner.ran, show(inner)],
+				[direct.stdout === "script direct unset\n" && direct.ran, show(direct)],
+			];
+		},
+	},
+	{
+		name: "as BASH_ENV, a shell that isn't executable blocks the command",
+		check: (fx) => {
+			const copy = path.join(fx.tmp, "not-executable");
+			fs.writeFileSync(copy, fs.readFileSync(shell), { mode: 0o644 });
+			return notRun(viaBashEnv(fx, ["-c", touch(fx)], { BASH_ENV: copy }), "Permission denied");
+		},
+	},
+	{
+		name: "--check says where a command runs, and runs nothing",
+		check: (fx) => {
+			const r = sh(fx, ["--check", touch(fx)]);
+			return [
+				[r.status === 0 && r.stdout === "" && r.stderr === "" && !r.ran, show(r)],
+				...notRun(sh(fx, ["--check", "kubectl --context prod get pods"]), 'kube context "prod"'),
+			];
+		},
 	},
 	{
 		name: "nothing the shell told the agent in these cases calls a machine vm-ops or vm-dev",
@@ -578,7 +647,7 @@ function report(name, checks) {
 	if (bad.length) failed++;
 }
 
-console.log("== hangman-bash, run as hax runs it");
+console.log("== hangman-bash, run as hax and maki run it");
 const fx = shellFixture();
 try {
 	for (const c of shellCases) {

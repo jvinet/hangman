@@ -175,13 +175,13 @@ agreement, not a code review alone.
   it, with a test config and a stub hangman for the failures, and checks each
   decision. It needs `jq` and builds `dist/hangman` first. It doesn't start
   Claude Code; the README says what was checked in a live session.
-- `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`),
-  then a real hax in one-shot mode, with its mock provider making the bash
-  calls and a fake broker. It needs `hax`, `jq` and `node`, and builds
-  `dist/hangman` first. One case pins a gap rather than a feature: a task
-  still running when hax leaves a conversation is killed with SIGKILL, and its
-  request stays pending. When hax changes that, the case fails: update the
-  README and the design doc.
+- `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`)
+  and as maki's backstop does (as `BASH_ENV`), then a real hax in one-shot
+  mode, with its mock provider making the bash calls and a fake broker. It
+  needs `hax`, `jq` and `node`, and builds `dist/hangman` first. One case pins
+  a gap rather than a feature: a task still running when hax leaves a
+  conversation is killed with SIGKILL, and its request stays pending. When hax
+  changes that, the case fails: update the README and the design doc.
 - `make test-opencode` runs the OpenCode plugin in a real OpenCode: each case
   starts a private server (`opencode serve`) with config, data and cache
   directories of its own, never the background server, and runs one prompt

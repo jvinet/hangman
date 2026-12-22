@@ -962,7 +962,11 @@ broker's own account (`run_as = ""`, for testing only):
   agent gets hangman's reason, unchanged, with exit 126; rules that fail their
   tests, an unreadable config, a missing hangman or jq, output that isn't a
   decision and a `hangman route` that hangs each stop the command; and a stop
-  while `hangman route` runs ends it too.
+  while `hangman route` runs ends it too. As `BASH_ENV`, the way maki uses it, it
+  leaves a local command its arguments, stdin and exit status, and adds nothing
+  to its bash but `HANGMAN_WAIT` and `HANGMAN_HARNESS`; it stops the same
+  commands, even when it isn't executable; and it doesn't check a script file,
+  or a bash that the command starts.
 - hax 0.7.0 with the shell and the skill set up as above, in one-shot mode,
   with its mock provider making the calls and a fake broker (`make test-hax`):
   a command bound for vm-ops reached the model as hangman's reason, and
