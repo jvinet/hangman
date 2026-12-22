@@ -26,6 +26,7 @@ make test-pi        # the Pi extension in a real Pi, with a faux model (needs pi
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax with its mock provider (needs hax)
 make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
+make test-maki      # the maki plugin and its backstop in a real maki (needs maki)
 make fmt            # golangci-lint fmt (gofumpt, gci, golines)
 make lint           # golangci-lint run
 make check          # fmt + lint + test
@@ -54,6 +55,7 @@ integrations/pi/        # the Pi extension (hangman.ts) and its end-to-end test
 integrations/claude-code/  # the Claude Code hook (hangman-hook.sh) and its test
 integrations/hax/       # the shell hax runs bash commands in (hangman-bash), the skill, the test
 integrations/opencode/  # the OpenCode plugin (server.ts) and its end-to-end test
+integrations/maki/      # the maki plugin (a Lua package) and its end-to-end test
 deploy/                 # serve.example.toml, client.example.toml, the sudoers rule
 docs/                   # design and runbooks
 ```
@@ -67,9 +69,9 @@ docs/                   # design and runbooks
 - Text that people or agents read never says vm-dev or vm-ops: those are the
   design's role labels, and the machines can be called anything. Comments and
   docs may use them. `TestNoStringNamesVMDevOrVMOps` checks every string in
-  the Go code, the hook, Pi and OpenCode tests check the session context and
-  what the agent is told, and the hax test checks the skill and what the shell
-  prints.
+  the Go code, the hook, Pi, OpenCode and maki tests check the session context
+  and what the agent is told, and the hax test checks the skill and what the
+  shell prints.
 - Tests are deterministic: wait for a state (a channel, `Wait`, a unit becoming
   active), never an interval.
 
@@ -191,6 +193,16 @@ agreement, not a code review alone.
   gap: the plugin doesn't route a command the user types. When OpenCode
   changes a case's premise, the case fails: update the README and the design
   doc's OpenCode table.
+- `make test-maki` runs the maki plugin and its backstop, hax's shell as
+  `BASH_ENV`, in a real maki: each case runs one prompt (`maki -p`) with
+  directories of its own, a stub model making the calls and a fake broker, four
+  cases at a time. It needs `maki`, `jq` and `node`, and builds `dist/hangman`
+  first. maki runs a call whose hook fails, so the plugin must catch every
+  error and answer in time; the cases that set `hangman` or `HANGMAN_BIN` check
+  that. One case pins a gap: maki stops a command with SIGKILL alone, so the
+  request of a `hangman run` it stops stays pending. When maki changes that,
+  the case fails: update the README, the plugin's `<hangman>` section and the
+  design doc's maki table.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.

@@ -103,7 +103,7 @@ echo 'url = "http://100.64.0.1:7700"' > ~/.config/hangman/client.toml   # or set
 hangman tools                      # checks the connection and shows the toolset
 ```
 
-Under Pi, Claude Code, hax and OpenCode, the integrations in
+Under Pi, Claude Code, hax, OpenCode and maki, the integrations in
 [Routing](#routing-what-runs-here-and-what-goes-to-vm-ops) tell agents about
 hangman. For another harness, say it in their instructions file (`AGENTS.md` in
 vm-dev): which commands go through `hangman run`, and to run `hangman tools`
@@ -139,8 +139,8 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
 - **Install the client that knows `notify` before you add the line.** An older
   client refuses a setting it doesn't know (`unknown setting notify`, exit 64),
   so `hangman route --test` fails, and the Claude Code hook, the Pi extension,
-  hax's shell and the OpenCode plugin block every command until the line goes
-  or the client is updated.
+  hax's shell and the OpenCode and maki plugins block every command until the
+  line goes or the client is updated.
 
 ## Routing: what runs here and what goes to vm-ops
 
@@ -445,6 +445,91 @@ output, with exit status 126.
 
 `HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on the server's
 `PATH`.
+
+### maki
+
+[integrations/maki](integrations/maki) is a plugin for maki 0.8, and hax's
+shell is its backstop. Set up both in your own maki config, so they apply in
+every project and for you alone. Link the directory where maki looks for
+packages:
+
+```sh
+mkdir -p ~/.local/share/maki/site/pack/hangman/start
+ln -s /path/to/hangman/integrations/maki ~/.local/share/maki/site/pack/hangman/start/hangman
+```
+
+`make install` puts the shell in `~/.local/bin`. Name it by its full path in
+`~/.config/maki/.env`, which maki loads into its environment when it starts:
+
+```sh
+BASH_ENV=/home/you/.local/bin/hangman-bash
+```
+
+Then restart maki.
+
+- Before each bash call, the plugin runs `hangman route` and denies a command
+  bound for vm-ops, before maki asks you for permission to run it. The agent
+  gets hangman's reason. That covers a subagent's calls, and those made by
+  `batch` and `code_execution`.
+- A webfetch connects from vm-dev, so the plugin routes its URL as `curl URL`.
+- It fails closed: when `hangman route --test` fails, or `hangman route` can't
+  decide, every bash call and webfetch is denied with the error. The tests run
+  before every call, so a fixed config works at once, with no restart.
+- **maki fails open when the plugin doesn't load.** A syntax error, or a link
+  that leads nowhere: maki runs without the plugin and routes nothing. It says
+  so in the status line, for less than 3 seconds, or on stderr under `maki -p`.
+  With `--no-plugins` it says nothing. That is what the backstop is for.
+- maki stops a command at its timeout (2 minutes by default), so the plugin
+  gives a call of `hangman run` or `hangman wait` a timeout of a day, and the
+  client stops by itself once `HANGMAN_WAIT` passes. The agent waits meanwhile.
+  Ctrl+B moves the call to the background, or the agent starts it there
+  (`background: true`), and gets the result as a message.
+- `code_execution` stops the calls it makes after 30 seconds by default,
+  whatever the plugin says. So a `hangman run` is refused there, and the agent
+  is told to call the bash tool directly.
+- **Stopping a waiting `hangman run` leaves its request pending.** maki stops
+  commands with SIGKILL alone: on Esc Esc, `/new`, `/reload` and quitting, when
+  you or the agent stop a background task, and when `maki -p` is interrupted.
+  The client can't withdraw its request then, and a `notify` command gets no
+  `end`. The request waits in the console, with nobody waiting for the result,
+  until you deny it or it expires (`pending_ttl`, 15 minutes by default). The
+  stopped call's output holds the request's ID, and the `<hangman>` section
+  tells the agent to withdraw it with `hangman cancel ID` when you go on.
+  Closing maki's terminal does the same, except that the client lives on.
+- The system prompt, a subagent's included, gets a `<hangman>` section: how to
+  use hangman, the routing rules and `hangman tools`. It is built at the
+  session's first prompt, and while routing is broken, again at each one.
+
+The backstop works because maki runs every command, yours and the agent's, as
+`bash -c COMMAND`, and bash first sources the file that `BASH_ENV` names. There,
+[integrations/hax/hangman-bash](integrations/hax/hangman-bash) asks
+`hangman route`, and ends that bash when the command can't run here:
+
+- The output is hangman's reason, with exit status 126. A local command runs as
+  it would have. With the plugin loaded too, the plugin denies first, and a
+  local command is routed twice.
+- It routes the commands you type with `!` as well, which the plugin never
+  sees.
+- Commands get `HANGMAN_WAIT=15m` and `HANGMAN_HARNESS=maki`, unless they are
+  set. maki exports no session id, so without the backstop the console doesn't
+  say that a request came from maki, and `hangman run` exits 75 after 90
+  seconds.
+- **A `BASH_ENV` that names nothing is ignored without a word**, by maki and by
+  bash. That is why the shell is installed, not named in the checkout. And
+  other settings win over this one: a `BASH_ENV` already in your environment,
+  and one in the `.maki/.env` of a project you told maki to trust.
+- It checks a bash that runs a command, not the ones that command starts, nor
+  one that runs a script file.
+- Web fetches need the plugin.
+
+To check that routing is on, type `!` and one of your `[route.tests]` `hangman`
+commands in a new session: the backstop answers with hangman's reason. Then ask
+the agent to run the same command. The plugin denies it with the reason alone,
+and maki never asks for permission. If maki asks, or the reason ends in
+`Exit code: 126`, the plugin isn't loaded.
+
+`HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on maki's `PATH`.
+The backstop needs `jq` and GNU `timeout`.
 
 ## The operator: the broker in vm-ops
 
@@ -868,6 +953,7 @@ make test-pi        # the Pi extension in a real Pi (needs pi on PATH)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax (needs hax on PATH)
 make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
+make test-maki      # the maki plugin and its backstop in a real maki (needs maki)
 make lint           # golangci-lint, with .golangci.yml
 ```
 
@@ -1010,6 +1096,43 @@ broker's own account (`run_as = ""`, for testing only):
   later; and a TUI in a tmux pane gave its commands that pane's `TMUX_PANE`
   with `--standalone`, and none when attached to a server started outside
   tmux.
+- The maki plugin and its backstop in maki 0.8.2, each case one prompt under
+  `maki -p` with config, data, state and cache directories of its own, with a
+  stub model making the calls and a fake broker (`make test-maki`): a bash
+  command naming a vm-ops context is denied before it runs, with hangman's
+  reason, whether the agent, `batch`, `code_execution` or a subagent of either
+  type runs it; a local one runs, and the system prompt, a subagent's included,
+  carries the rules; a kubectl call with no `--context` is denied; a webfetch of
+  a vm-ops host is denied before it connects; a `hangman run` given a timeout of
+  1 second outlasts it, and exits 75 when `HANGMAN_WAIT` passes; one made from
+  code is refused, and nothing is submitted; and a broken config, no hangman, a
+  `hangman route` that hangs, and an answer the plugin can't use each deny the
+  call. With plugins off, or the plugin's link leading nowhere, the backstop
+  stopped the command, and it labeled the agent's request maki. SIGINT on
+  `maki -p` killed a waiting `hangman run` with its request still pending, the
+  gap above, which the test pins. The controls: with neither part, kubectl ran
+  and the fetch connected; and with a `BASH_ENV` that names nothing, kubectl ran
+  with nothing said.
+- The maki section above, followed step by step in a home directory with nothing
+  else in it: its check gave the answers it says, with the plugin and without.
+- maki 0.8.2's TUI with both parts, driven in tmux against the same stubs: a
+  command bound for vm-ops was denied with no permission prompt; a command typed
+  with `!` was stopped by the backstop, and ran with the plugin alone; Esc Esc,
+  `/new`, `/reload`, quitting, and stopping a background task, from `/tasks` or
+  by the agent, each killed the client with no withdrawal, and closing the
+  terminal left the client alive; a `hangman run` moved to the background with
+  Ctrl+B, and one started there, brought the denial back as a message; a config
+  fixed in mid-session reached the model with the next prompt; and after
+  `/reload` the plugin still denied. With a broker that never answered, a
+  session's first prompt reached the model after 20 seconds. `maki acp` denied
+  the command too, with the section in its system prompt.
+- maki 0.8.2 with probe plugins: a layer that throws, one that returns nil and a
+  table, one whose `plugin.toml` lacks a permission, and one that hadn't
+  answered after 60 seconds were passed over, and the command ran. A syntax
+  error, a throw while loading and a link to nothing left the plugin out, with a
+  warning on stderr under `maki -p`. In the TUI, the status line showed it at
+  half a second, and no longer at 3. A `BASH_ENV` already in maki's environment,
+  or in the `.maki/.env` of a trusted project, turned the backstop off.
 
 - Notifications, with `hangman serve` in a tmux 3.8 server whose client was a
   pty standing in for the terminal, and requests sent by `hangman run`. With
@@ -1091,6 +1214,9 @@ Not tested yet:
 - The hax skill with a real model: whether one reads it before its first
   command against a protected environment, and leaves no task running when it
   ends a one-shot run. The tests make hax's calls with its mock provider.
+- The maki plugin with a real model: whether one withdraws the request of a
+  `hangman run` that you stopped, as its section says to. The tests make the
+  calls with a stub model.
 
 The design and its decisions are in
 [docs/design/hangman.md](docs/design/hangman.md).

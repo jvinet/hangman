@@ -1,0 +1,9 @@
+# What maki lets the hangman plugin do. There is no min_maki_version: maki
+# skips a plugin that asks for a newer maki, and then nothing is routed.
+
+[permissions]
+run = true           # hangman, and a layer on the bash tool
+net = true           # a layer on the webfetch tool; the plugin itself connects to nothing
+env = true           # HANGMAN_BIN
+session_read = true  # any layer on a tool needs these two
+session_write = true
