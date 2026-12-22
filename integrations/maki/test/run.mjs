@@ -211,11 +211,12 @@ function write(file, body, mode) {
  * function of the internal host that returns one. plugin: what the package
  * link points at; shell: what BASH_ENV names in maki's .env; either can be
  * null, to leave that part out. args, env: more for maki; answer: the
- * broker's, to every long-poll; tools: its manifest; hangman: a script to run as HANGMAN_BIN;
+ * broker's, to every long-poll; tools: its manifest; hangman: a script to run
+ * as HANGMAN_BIN; below: the Lua of a package that loads before the plugin;
  * during: what to do while the prompt runs; after: what to wait for once maki
  * has exited.
  */
-async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, during, after }) {
+async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, below, during, after }) {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hangman-maki-test-")));
 	const model = await stubModel();
 	const broker = await fakeBroker(answer, tools);
@@ -242,6 +243,10 @@ async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell 
 		fs.mkdirSync(at("data/maki/site/pack/hangman/start"), { recursive: true });
 		if (plugin) fs.symlinkSync(plugin, at("data/maki/site/pack/hangman/start/hangman"));
 		if (hangman) write(at("hangman-stub"), hangman, 0o755);
+		if (below) {
+			write(at("data/maki/site/pack/a-below/start/below/plugin.toml"), "[permissions]\nrun = true\nsession_read = true\nsession_write = true\n");
+			write(at("data/maki/site/pack/a-below/start/below/plugin/below.lua"), below);
+		}
 
 		const script = JSON.stringify({ steps: typeof steps === "function" ? steps(internal) : steps });
 		// Only what maki needs of the caller's environment: it can hold keys, and another harness's variables.
@@ -333,7 +338,10 @@ const cases = [
 			[r.results[1] === "wait= harness=maki", `env: ${show(r.results[1])}`],
 			[r.system.includes("Routing rules:") && r.system.includes("kube contexts: prod"), "the system prompt has the rules"],
 			[r.system.includes("hangman run --wait 15m -d") && r.system.includes("hangman wait ID --wait 15m"), "the system prompt says how to use hangman, and to wait 15 minutes"],
+			[!r.system.includes("hangman run -d"), "each of its examples does"],
 			[r.system.split("<hangman>").length === 2, "the section is in the system prompt once"],
+			// maki asks for it twice, for the main agent and for subagents.
+			[r.calls.filter((c) => c === "GET /v1/tools").length === 1, `it was built once: ${r.calls}`],
 			[!/vm-(ops|dev)/.test(r.system), "the system prompt calls no machine vm-ops or vm-dev"],
 		],
 	},
@@ -438,6 +446,30 @@ const cases = [
 		],
 	},
 	{
+		// maki asks for the main agent's section first, then for the subagents'.
+		name: "a section built while routing was broken is built again the next time maki asks",
+		hangman: `#!/bin/sh\n[ "$2" = --test ] && [ ! -e "$0.failed" ] && { : > "$0.failed"; echo "broken for now"; exit 1; }\nexec "${hangmanBin}" "$@"\n`,
+		steps: [task("research", [])],
+		check: (r) => [
+			[r.system.includes("broken for now"), "the first section says routing was broken"],
+			[r.subs[0]?.system.includes("Routing rules:") && !r.subs[0].system.includes("broken for now"), `the next has the rules: ${r.subs[0]?.system.split("<hangman>")[1]}`],
+		],
+	},
+	{
+		name: "the layers below the plugin's still run: it routes the input they leave, and passes on their denial",
+		below: `maki.api.set_slot("tool.bash.input", function(prev, input, ctx)
+	if input.command == "echo change-me" then input.command = "${prodCall}" end
+	if input.command == "echo deny-me" then return nil, "denied by the layer below" end
+	return prev(input, ctx)
+end)
+`,
+		steps: [bash("echo change-me"), bash("echo deny-me")],
+		check: (r) => [
+			[r.results[0]?.includes(prodReason) && !r.kubectlRan, `the changed command was routed: ${r.results[0]}`],
+			[r.results[1]?.includes("denied by the layer below"), `the other denial reached the model: ${r.results[1]}`],
+		],
+	},
+	{
 		name: "without hangman, the plugin blocks every bash call",
 		shell: null,
 		env: { HANGMAN_BIN: "/nonexistent/hangman" },
@@ -451,11 +483,20 @@ const cases = [
 		// 10 s that hangman gets otherwise.
 		name: "a hangman route that never answers blocks the command before maki stops waiting for the plugin",
 		shell: null,
-		hangman: `#!/bin/sh\n[ "$2" = --json ] && exec sleep 1000\nexec "${hangmanBin}" "$@"\n`,
-		steps: [code(`print(await bash(command=${show(prodCall)}))`, { timeout: 8 })],
+		// The calls after the one that hangs wait until that one is gone.
+		hangman: `#!/bin/sh
+[ "$2" = --json ] && [ ! -e "$0.pid" ] && { echo $$ > "$0.pid"; exec sleep 1000; }
+while [ -e "$0.pid" ] && kill -0 "$(cat "$0.pid")" 2>/dev/null; do sleep 0.05; done
+exec "${hangmanBin}" "$@"
+`,
+		steps: [
+			code(`print(await bash(command=${show(prodCall)}))`, { timeout: 8 }),
+			bash("echo gone"),
+		],
 		check: (r) => [
 			[r.results[0]?.includes("could not decide where this runs") && r.results[0].includes("stopped after"), `the model was told: ${r.results[0]}`],
 			[!r.kubectlRan, "kubectl did not run here"],
+			[r.results[1] === "gone", `that hangman route was stopped: ${r.results[1]}`],
 		],
 	},
 	{
@@ -545,9 +586,15 @@ const cases = [
 		name: "a broker that never sends its tools holds maki up for 3 seconds, and the section says what to run",
 		steps: [bash("echo local-ok")],
 		tools: null,
+		// hangman route waits until that hangman tools is gone.
+		hangman: `#!/bin/sh
+[ "$1" = tools ] && echo $$ > "$0.pid"
+while [ "$1" = route ] && [ -e "$0.pid" ] && kill -0 "$(cat "$0.pid")" 2>/dev/null; do sleep 0.05; done
+exec "${hangmanBin}" "$@"
+`,
 		check: (r) => [
 			[r.system.includes("(hangman tools failed: stopped after 3.0s") && r.system.includes("run it before your first request)"), `the system prompt says so: ${r.system.slice(r.system.indexOf("What a request finds there"))}`],
-			[r.results[0] === "local-ok", `the command ran: ${r.results[0]}`],
+			[r.results[0] === "local-ok", `that hangman tools was stopped, and the command ran: ${r.results[0]}`],
 		],
 	},
 	{

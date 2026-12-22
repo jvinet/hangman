@@ -52,8 +52,10 @@ local TOOLS_TIMEOUT_MS = 3000
 -- counts.
 local HANGMAN_CALL_SECS = 24 * 60 * 60
 
--- Runs hangman with args, for limit_ms at most. A job's stdin is /dev/null, so
--- when there is input, sh pipes it in; there is no shell otherwise.
+-- Runs hangman with args, for limit_ms at most: maki ends a job with the call
+-- that started it, and every caller here ends soon after one times out. A job's
+-- stdin is /dev/null, so when there is input, sh pipes it in; there is no shell
+-- otherwise.
 local function hangman(args, limit_ms, input)
   if limit_ms <= 0 then
     return { error = "there was no time left to run it" }
@@ -68,7 +70,6 @@ local function hangman(args, limit_ms, input)
   end
   local done, wait_err = maki.fn.jobwait(id, limit_ms)
   if not done then
-    maki.fn.jobstop(id)
     return { error = ("stopped after %.1fs: %s"):format(limit_ms / 1000, wait_err) }
   end
   return done

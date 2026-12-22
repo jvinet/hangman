@@ -118,6 +118,9 @@ function shellFixture() {
 	script(
 		stub,
 		`#!/usr/bin/env bash
+if [ "$1 $2 \${STUB_MODE:-}" = "route --test read-stdin" ]; then
+	cat >/dev/null
+fi
 if [ "$1 $2" = "route --json" ]; then
 	case \${STUB_MODE:-} in
 	garbage) echo "not a decision"; exit 0 ;;
@@ -330,7 +333,12 @@ const shellCases = [
 		name: "as BASH_ENV, a local command runs in its own bash, with its arguments, stdin and exit status",
 		check: (fx) => {
 			const r = viaBashEnv(fx, ["-c", 'printf "%s|" "$0" "$@"; cat; exit 3', "name", "a b", "c"], {}, "from stdin");
-			return [[r.status === 3 && r.stdout === "name|a b|c|from stdin" && r.stderr === "", show(r)]];
+			// The check runs in that bash's place, on its stdin: it must leave it be.
+			const reads = viaBashEnv(fx, ["-c", "cat"], { HANGMAN_BIN: fx.stub, STUB_MODE: "read-stdin" }, "from stdin");
+			return [
+				[r.status === 3 && r.stdout === "name|a b|c|from stdin" && r.stderr === "", show(r)],
+				[reads.stdout === "from stdin", `with a hangman that reads its stdin: ${show(reads)}`],
+			];
 		},
 	},
 	{
@@ -364,9 +372,12 @@ const shellCases = [
 			fs.writeFileSync(file, 'kubectl --context prod get pods\necho "script $1 ${BASH_ENV-unset}"\n');
 			const inner = viaBashEnv(fx, ["-c", `bash "${file}" inner; bash -c 'echo "\${BASH_ENV-unset}"'`]);
 			const direct = viaBashEnv(fx, [file, "direct"]);
+			// Not even when routing is broken, which blocks any command.
+			const broken = viaBashEnv(fx, [file, "broken"], { XDG_CONFIG_HOME: path.join(fx.tmp, "failing") });
 			return [
 				[inner.stdout === "script inner unset\nunset\n" && inner.ran, show(inner)],
 				[direct.stdout === "script direct unset\n" && direct.ran, show(direct)],
+				[broken.stdout === "script broken unset\n" && broken.ran, show(broken)],
 			];
 		},
 	},
