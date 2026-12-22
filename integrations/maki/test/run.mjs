@@ -328,9 +328,9 @@ const cases = [
 		steps: [bash("echo local-ok; exit 3"), bash('echo "wait=$HANGMAN_WAIT harness=$HANGMAN_HARNESS"')],
 		check: (r) => [
 			[r.results[0] === "local-ok\nExit code: 3", `echo ran: ${show(r.results[0])}`],
-			[r.results[1] === "wait=15m harness=maki", `env: ${show(r.results[1])}`],
+			[r.results[1] === "wait= harness=maki", `env: ${show(r.results[1])}`],
 			[r.system.includes("Routing rules:") && r.system.includes("kube contexts: prod"), "the system prompt has the rules"],
-			[r.system.includes("hangman run -d"), "the system prompt says how to use hangman"],
+			[r.system.includes("hangman run --wait 15m -d") && r.system.includes("hangman wait ID --wait 15m"), "the system prompt says how to use hangman, and to wait 15 minutes"],
 			[r.system.split("<hangman>").length === 2, "the section is in the system prompt once"],
 			[!/vm-(ops|dev)/.test(r.system), "the system prompt calls no machine vm-ops or vm-dev"],
 		],
@@ -379,11 +379,10 @@ const cases = [
 	{
 		// maki would stop the call after a second, with SIGKILL. The client's own
 		// limit ends it instead, and its exit status says how to go on.
-		name: "a hangman run outlasts the timeout the model gave it, and ends by itself",
-		env: { HANGMAN_WAIT: "2s" },
-		steps: [bash(pendingRun, { timeout: 1 })],
+		name: "a hangman run and a hangman wait each outlast the timeout the model gave them, and end by themselves",
+		steps: [bash(pendingRun.replace("run", "run --wait 2s"), { timeout: 1 }), bash("hangman wait 0198c0de-0000-7000-8000-000000000000 --wait 2s", { timeout: 1 })],
 		check: (r) => [
-			[/is not finished; run: hangman wait \S+\nExit code: 75$/.test(r.results[0]), `the client gave up on its own: ${r.results[0]}`],
+			...[0, 1].map((i) => [/is not finished; run: hangman wait \S+\nExit code: 75$/.test(r.results[i]), `the client gave up on its own: ${r.results[i]}`]),
 			[submitted(r) && !withdrawn(r), `the request is still there to wait for: ${r.calls}`],
 		],
 	},

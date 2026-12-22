@@ -16,16 +16,18 @@
 --   window closes.
 -- - maki stops a command at its timeout with SIGKILL, and the client's guard
 --   withdraws its request then. So a call of hangman run or hangman wait gets
---   a timeout of a day, and the client stops by itself, once HANGMAN_WAIT
---   passes. code_execution cuts its calls short whatever their timeout says
+--   a timeout of a day, and the client stops by itself, once its --wait
+--   passes: 90 s, or the 15 minutes that the <hangman> section says to give.
+--   The section says it, not HANGMAN_WAIT, which would reach the commands no
+--   plugin sees too: one in a script file, and one typed with `!`, which maki
+--   kills after 2 and 5 minutes. code_execution cuts its calls short whatever their timeout says
 --   here, so from there such a call is denied.
 -- - The system prompt, a subagent's included, gets a <hangman> section: how to
 --   use hangman, the routing rules and what vm-ops has (hangman tools).
 --
 -- When this plugin doesn't load, maki runs without it, and says so for a few
 -- seconds at most: the plugin routes nothing then. The README's "maki" section
--- has a backstop for that, which also sets HANGMAN_WAIT=15m and labels the
--- requests maki.
+-- has a backstop for that, which also labels the requests maki.
 --
 -- Install: link this directory as
 -- ~/.local/share/maki/site/pack/hangman/start/hangman. HANGMAN_BIN names the
@@ -39,7 +41,8 @@ end
 local HANGMAN = env("HANGMAN_BIN", "hangman")
 local ROUTE_TIMEOUT_MS = 10000
 local TOOLS_TIMEOUT_MS = 20000
--- Longer than any request takes: the client's own limit is the one that counts.
+-- Longer than any request takes: the client's own limit, --wait, is the one that
+-- counts.
 local HANGMAN_CALL_SECS = 24 * 60 * 60
 
 -- Runs hangman with args, for limit_ms at most. A job's stdin is /dev/null, so
@@ -196,17 +199,18 @@ local USAGE = [[
 Commands that need a protected environment run on another machine, not here, through hangman.
 An operator reviews each request and approves or denies it, so every request waits for a person.
 
-- Run a command there: hangman run -d 'what it is for and why' -- CMD ARG...
+- Run a command there: hangman run --wait 15m -d 'what it is for and why' -- CMD ARG...
   There is no shell for -- CMD: globs, pipes and $VARS reach CMD as plain text.
-- A pipeline, redirect or loop: hangman run -d '...' --bash - <<'EOF' ... EOF
-- Keep local steps local: hangman run -d '...' -- kubectl ... -o json | jq '.items[].metadata.name'
+- A pipeline, redirect or loop: hangman run --wait 15m -d '...' --bash - <<'EOF' ... EOF
+- Keep local steps local: hangman run --wait 15m -d '...' -- kubectl ... -o json | jq '.items[].metadata.name'
 - Send a local file with --aux FILE; it lands in the command's directory under its base name.
-- Call hangman run with the bash tool itself, not from code_execution. The call lasts until the
-  operator has answered and the command has run, whatever timeout you give it. To go on with
+- Call hangman run with the bash tool itself, not from code_execution or a script file. With
+  --wait 15m the call lasts until the operator has answered and the command has run, or 15
+  minutes have passed, whatever timeout you give it; without --wait, 90 seconds. To go on with
   other work meanwhile, give it background: true, where the bash tool has that.
 - Stopping a call of hangman run withdraws its request, if it is still pending.
 - Exit 77: denied; the hangman: line gives the operator's reason. Don't resend the same request.
-  Exit 75: not finished; run hangman wait ID. Exit 64: refused before review; fix the request.
+  Exit 75: not finished; run hangman wait ID --wait 15m. Exit 64: refused before review; fix the request.
   Exit 69: the broker is unreachable.
 - A bash command or a webfetch that has to go through hangman is blocked here before it runs,
   with a reason.]]

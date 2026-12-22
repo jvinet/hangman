@@ -33,8 +33,11 @@
 # BASH_ENV names, so with BASH_ENV naming this script, that bash asks
 # `hangman-bash --check COMMAND` first. That runs nothing: it exits 0 when the
 # command can run here, and otherwise says why and exits 126, and so does the
-# bash, without running it. Commands get HANGMAN_HARNESS=maki then. bash ignores
-# a BASH_ENV that names nothing, without a word.
+# bash, without running it. Commands get HANGMAN_HARNESS=maki then, and no
+# HANGMAN_WAIT: maki kills a command that reaches its timeout, 2 minutes for the
+# agent's and 5 for one typed with `!`, so hangman run has to end by itself
+# first, after 90s, with the request's ID in what it prints. bash ignores a
+# BASH_ENV that names nothing, without a word.
 #
 # hax stops a command with SIGTERM, on Esc and when a task is killed, and the
 # client withdraws a pending request then. It sends SIGKILL to the tasks of a
@@ -57,7 +60,7 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 	unset BASH_ENV
 	if [ -n "${BASH_EXECUTION_STRING+set}" ]; then
 		"${BASH_SOURCE[0]}" --check "$BASH_EXECUTION_STRING" </dev/null || exit
-		export HANGMAN_WAIT="${HANGMAN_WAIT:-15m}" HANGMAN_HARNESS="${HANGMAN_HARNESS:-maki}"
+		export HANGMAN_HARNESS="${HANGMAN_HARNESS:-maki}"
 	fi
 	return 0
 fi

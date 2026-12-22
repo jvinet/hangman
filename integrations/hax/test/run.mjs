@@ -343,8 +343,8 @@ const shellCases = [
 			const values = viaBashEnv(fx, ["-c", 'echo "$HANGMAN_WAIT $HANGMAN_HARNESS"']);
 			const set = viaBashEnv(fx, ["-c", 'echo "$HANGMAN_WAIT $HANGMAN_HARNESS"'], { HANGMAN_WAIT: "2m", HANGMAN_HARNESS: "other" });
 			return [
-				[added.sort().join() === "HANGMAN_HARNESS,HANGMAN_WAIT", `it added: ${added}`],
-				[values.stdout === "15m maki\n", show(values)],
+				[added.join() === "HANGMAN_HARNESS", `it added: ${added}`],
+				[values.stdout === " maki\n", show(values)],
 				[set.stdout === "2m other\n", show(set)],
 			];
 		},

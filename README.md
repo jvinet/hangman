@@ -516,10 +516,10 @@ Then restart maki.
   that leads nowhere: maki runs without the plugin and routes nothing. It says
   so in the status line, for less than 3 seconds, or on stderr under `maki -p`.
   With `--no-plugins` it says nothing. That is what the backstop is for.
-- maki stops a command at its timeout (2 minutes by default), so the plugin
+- maki kills a command at its timeout (2 minutes by default), so the plugin
   gives a call of `hangman run` or `hangman wait` a timeout of a day, and the
-  client stops by itself once `HANGMAN_WAIT` passes. The agent waits meanwhile.
-  Ctrl+B moves the call to the background, or the agent starts it there
+  client stops by itself once its `--wait` passes. The `<hangman>` section has
+  the agent give `--wait 15m`. The agent waits meanwhile. Ctrl+B moves the call to the background, or the agent starts it there
   (`background: true`), and gets the result as a message.
 - `code_execution` stops the calls it makes after 30 seconds by default,
   whatever the plugin says. So a `hangman run` is refused there, and the agent
@@ -545,10 +545,15 @@ The backstop works because maki runs every command, yours and the agent's, as
   local command is routed twice.
 - It routes the commands you type with `!` as well, which the plugin never
   sees.
-- Commands get `HANGMAN_WAIT=15m` and `HANGMAN_HARNESS=maki`, unless they are
-  set. maki exports no session id, so without the backstop the console doesn't
-  say that a request came from maki, and `hangman run` exits 75 after 90
-  seconds.
+- Commands get `HANGMAN_HARNESS=maki`, unless it is set. maki exports no session
+  id, so without the backstop the console doesn't say that a request came from
+  maki.
+- They get no `HANGMAN_WAIT`, unlike under hax. maki kills a command you type
+  after 5 minutes, and the agent's after 2 where the plugin doesn't see the
+  `hangman run` (in a script file, or when the plugin isn't loaded). At the
+  default 90 seconds, the client stops first, with the request still pending,
+  and prints the `hangman wait ID` to run. So leave `HANGMAN_WAIT` unset in
+  maki's environment.
 - **A `BASH_ENV` that names nothing is ignored without a word**, by maki and by
   bash. That is why the shell is installed, not named in the checkout. And
   other settings win over this one: a `BASH_ENV` already in your environment,
@@ -1110,7 +1115,7 @@ broker's own account (`run_as = ""`, for testing only):
   decision and a `hangman route` that hangs each stop the command; and a stop
   while `hangman route` runs ends it too. As `BASH_ENV`, the way maki uses it, it
   leaves a local command its arguments, stdin and exit status, and adds nothing
-  to its bash but `HANGMAN_WAIT` and `HANGMAN_HARNESS`; it stops the same
+  to its bash but `HANGMAN_HARNESS`; it stops the same
   commands, even when it isn't executable; and it doesn't check a script file,
   or a bash that the command starts.
 - hax 0.7.0 with the shell and the skill set up as above, in one-shot mode,
@@ -1166,9 +1171,9 @@ broker's own account (`run_as = ""`, for testing only):
   reason, whether the agent, `batch`, `code_execution` or a subagent of either
   type runs it; a local one runs, and the system prompt, a subagent's included,
   carries the rules; a kubectl call with no `--context` is denied; a webfetch of
-  a vm-ops host is denied before it connects; a `hangman run` given a timeout of
-  1 second outlasts it, and exits 75 when `HANGMAN_WAIT` passes; one made from
-  code is refused, and nothing is submitted; and a broken config, no hangman, a
+  a vm-ops host is denied before it connects; a `hangman run` and a
+  `hangman wait` given a timeout of 1 second outlast it, and exit 75 when their
+  `--wait` passes; one made from code is refused, and nothing is submitted; and a broken config, no hangman, a
   `hangman route` that hangs, and an answer the plugin can't use each deny the
   call. With plugins off, or the plugin's link leading nowhere, the backstop
   stopped the command, and it labeled the agent's request maki. SIGINT on
