@@ -25,7 +25,10 @@
 --   it, so from there such a call is denied. hangman route says which commands
 --   call them (waits), so one that only mentions them keeps its own timeout.
 -- - The system prompt, a subagent's included, gets a <hangman> section: how to
---   use hangman, the routing rules and what vm-ops has (hangman tools).
+--   use hangman, the routing rules and what vm-ops has (hangman tools). maki's
+--   TUI asks for it before every prompt, but `maki -p`, `maki acp` and SDK mode
+--   only when they start. So a section written while routing was broken says
+--   what to do once it is fixed.
 --
 -- When this plugin doesn't load, maki runs without it, and says so for a few
 -- seconds at most: the plugin routes nothing then. The README's "maki" section
@@ -229,11 +232,14 @@ An operator reviews each request and approves or denies it, so every request wai
 local function build_section()
   local broken = broken_rules(route_limit)
   if broken then
-    return "<hangman>\nhangman routing is not working: `"
+    return "<hangman>\nhangman routing was not working when this section was written: `"
       .. HANGMAN
-      .. " route --test` failed, so every bash command and every webfetch is blocked until the user fixes it. "
-      .. "Tell the user.\n"
+      .. " route --test` failed, as below. While it fails, every bash command and every webfetch is blocked, "
+      .. "with a reason that says so: tell the user then. Once a command runs, it is fixed: hangman route --rules "
+      .. "then prints the routing rules, and hangman tools what a request finds there.\n"
       .. broken
+      .. "\n\n"
+      .. USAGE
       .. "\n</hangman>",
       false
   end
@@ -254,8 +260,8 @@ local function build_section()
     true
 end
 
--- maki asks for the section before every run, so each session's is kept, once
--- routing works.
+-- The TUI asks for the section before every prompt, so each session's is kept,
+-- once routing works.
 local sections = {}
 local function section(ctx)
   local session = ctx and ctx.session_id or ""

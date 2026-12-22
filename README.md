@@ -532,8 +532,13 @@ Then restart maki.
   call's output doesn't say so. Closing maki's terminal stops nothing: the
   client lives on, and its request stays pending.
 - The system prompt, a subagent's included, gets a `<hangman>` section: how to
-  use hangman, the routing rules and `hangman tools`. It is built at the
-  session's first prompt, and while routing is broken, again at each one.
+  use hangman, the routing rules and `hangman tools`. In the TUI, it is built at
+  the session's first prompt, and while routing is broken, again at each one.
+  `maki -p`, `maki acp` and SDK mode build it once, when they start: restart
+  them to give the agent new rules. If routing was broken then, the section
+  says so, and how to get the rules once it is fixed. maki waits for
+  `hangman tools`, for 3 seconds at most, which is what a broker that is off
+  costs.
 
 The backstop works because maki runs every command, yours and the agent's, as
 `bash -c COMMAND`, and bash first sources the file that `BASH_ENV` names. There,

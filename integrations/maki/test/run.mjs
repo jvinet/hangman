@@ -431,7 +431,8 @@ const cases = [
 		check: (r) => [
 			[r.results.length === 2 && r.results.every((t) => t.includes("routing is not working")), `each says routing is not working: ${show(r.results)}`],
 			[r.results[0]?.includes("unknown setting route.extra"), "the reason says what is wrong"],
-			[r.system.includes("hangman routing is not working"), "the system prompt says routing is broken"],
+			[r.system.includes("hangman routing was not working when this section was written"), "the system prompt says routing was broken"],
+			[r.system.includes("Once a command runs, it is fixed") && r.system.includes("hangman run --wait 15m -d"), "it says what to do once it is fixed, since maki may never ask for it again"],
 			[!/vm-(ops|dev)/.test(r.results.join("") + r.system), "nothing the model got calls a machine vm-ops or vm-dev"],
 			[r.fetched === 0, `nothing connected to the host: ${r.fetched}`],
 		],
