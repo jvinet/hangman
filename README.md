@@ -149,8 +149,8 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
 A harness can stop a command without letting it finish. maki and Pi's bash tool
 send SIGKILL alone, hax does to the tasks of a conversation it leaves, and
 Claude Code sends it 1.5 seconds after SIGTERM, which can cut the client's own
-withdrawal short. A client killed that way runs nothing, so its pending request stayed in
-the console with nobody waiting for the result.
+withdrawal short. A client killed that way runs nothing, so its pending request
+stayed in the console with nobody waiting for the result.
 
 So `hangman run` and `hangman wait` start a guard, `hangman guard` in `ps`,
 before they submit:
@@ -486,9 +486,12 @@ output, with exit status 126.
 ### maki
 
 [integrations/maki](integrations/maki) is a plugin for maki 0.8, and hax's
-shell is its backstop. Set up both in your own maki config, so they apply in
-every project and for you alone. Link the directory where maki looks for
-packages:
+shell is its backstop. Run `make install` first, from the checkout with the
+plugin in it, even if both programs are installed already. With an older
+`hangman` on maki's `PATH`, the plugin blocks every command, and an older
+`hangman-bash` in `BASH_ENV` does too. Set up both parts in your own maki
+config, so they apply in every project and for you alone. Link the directory
+where maki looks for packages:
 
 ```sh
 mkdir -p ~/.local/share/maki/site/pack/hangman/start
@@ -516,18 +519,24 @@ Then restart maki.
   that leads nowhere: maki runs without the plugin and routes nothing. It says
   so in the status line, for less than 3 seconds, or on stderr under `maki -p`.
   With `--no-plugins` it says nothing. That is what the backstop is for.
+- **Another package can drop the plugin's denial**, and maki says nothing. A
+  layer on `tool.*.input` runs outside every tool's own layers, and one that
+  returns nothing drops what they answered. The backstop still stops the
+  command, but nothing stops the web fetch.
 - maki kills a command at its timeout (2 minutes by default), so the plugin
   gives a call of `hangman run` or `hangman wait` a timeout of a day, and the
   client stops by itself once its `--wait` passes. The `<hangman>` section has
-  the agent give `--wait 15m`. The agent waits meanwhile. Ctrl+B moves the call to the background, or the agent starts it there
-  (`background: true`), and gets the result as a message.
+  the agent give `--wait 15m`. The agent waits meanwhile. Ctrl+B moves the call
+  to the background, or the agent starts it there (`background: true`), and gets
+  the result as a message.
 - `code_execution` stops the calls it makes after 30 seconds, unless the code
   gives them longer, and the plugin can't raise that. So a `hangman run` is
   refused there, and the agent is told to call the bash tool directly.
 - Stopping a waiting `hangman run` withdraws its request. maki stops commands
-  with SIGKILL alone: on Esc Esc, `/new`, `/reload` and quitting, when you or
-  the agent stop a background task, and when `maki -p` is interrupted. So the
-  client's guard withdraws the request (see
+  with SIGKILL alone: on Esc Esc, `/new`, `/reload` and quitting, at a timeout,
+  when you or the agent stop a background task, when `maki -p` is interrupted
+  or its `--background-timeout` runs out, and on ACP's `session/cancel` and
+  `session/close`. So the client's guard withdraws the request (see
   [When the client is killed](#when-the-client-is-killed)), and the stopped
   call's output doesn't say so. Closing maki's terminal stops nothing: the
   client lives on, and its request stays pending.
@@ -1178,16 +1187,17 @@ broker's own account (`run_as = ""`, for testing only):
   carries the rules; a kubectl call with no `--context` is denied; a webfetch of
   a vm-ops host is denied before it connects; a `hangman run` and a
   `hangman wait` given a timeout of 1 second outlast it, and exit 75 when their
-  `--wait` passes; one made from
-  code is refused, and nothing is submitted; a command that only mentions
-  `hangman run` keeps its own timeout; and a broken config, no hangman, a
-  `hangman route` that hangs, and an answer the plugin can't use each deny the
-  call. With plugins off, or the plugin's link leading nowhere, the backstop
-  stopped the command, and it labeled the agent's request maki. SIGINT on
-  `maki -p` killed a waiting `hangman run`, and its guard's withdrawal reached
-  the broker. The controls: with neither part, kubectl ran
-  and the fetch connected; and with a `BASH_ENV` that names nothing, kubectl ran
-  with nothing said.
+  `--wait` passes; one made from code is refused, and nothing is submitted; a
+  command that only mentions `hangman run` keeps its own timeout; and a broken
+  config, no hangman, a `hangman route` that hangs, and an answer the plugin
+  can't use each deny the call. A `hangman tools` that never answers is given up
+  after 3 seconds, and a section built while routing was broken is built again
+  when maki next asks. With plugins off, the plugin's link leading nowhere, or
+  another package's layer dropping the denial, the backstop stopped the command,
+  and it labeled the agent's request maki. SIGINT on `maki -p` killed a waiting
+  `hangman run`, and its guard's withdrawal reached the broker. The controls:
+  with neither part, kubectl ran and the fetch connected; and with a `BASH_ENV`
+  that names nothing, kubectl ran with nothing said.
 - The maki section above, followed step by step in a home directory with nothing
   else in it: its check gave the answers it says, with the plugin and without.
 - maki 0.8.2's TUI with both parts, driven in tmux against the same stubs: a
@@ -1196,12 +1206,21 @@ broker's own account (`run_as = ""`, for testing only):
   `/new`, `/reload`, quitting, and stopping a background task, from `/tasks` or
   by the agent, each killed the client, and its guard withdrew the request (with
   the client from before the guard, no withdrawal came); closing the terminal
-  left the client alive; a `hangman run` moved to the background with
-  Ctrl+B, and one started there, brought the denial back as a message; a config
-  fixed in mid-session reached the model with the next prompt; and after
-  `/reload` the plugin still denied. With a broker that never answers, a
-  session's first prompt waits 3 seconds for `hangman tools`. `maki acp` denied
-  the command too, with the section in its system prompt.
+  left the client alive; a `hangman run` moved to the background with Ctrl+B,
+  and one started there, brought the denial back as a message; a config fixed in
+  mid-session reached the model with the next prompt; and after `/reload` the
+  plugin still denied. The withdrawal came 6 to 15 ms after the key, and
+  `notify` ran its `end`. A `hangman run` typed with `!` ended by itself after
+  91 seconds, with `hangman wait ID` on screen and the request still pending.
+- The same under `maki acp` and `maki -p`: `maki acp` denied the command too,
+  with the section in its system prompt, and `session/cancel`, `session/close`
+  and a `--background-timeout` that ran out each brought the guard's withdrawal,
+  within 6 ms. A `hangman run` in a script file exited 75 after 90 seconds,
+  inside maki's 2 minutes; given a timeout of 2 seconds, it was killed, and its
+  guard withdrew the request. With a routing config fixed after `maki acp`
+  started, the next session's command ran, under a section that says how to get
+  the rules. With a broker that never answered, `maki -p` took 4 seconds, and
+  `maki acp` answered `initialize` after 3.7.
 - maki 0.8.2 with probe plugins: a layer that throws, one that returns nil and a
   table, one whose `plugin.toml` lacks a permission, and one that hadn't
   answered after 60 seconds were passed over, and the command ran. A syntax

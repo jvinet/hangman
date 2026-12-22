@@ -201,7 +201,10 @@ agreement, not a code review alone.
   first. maki runs a call whose hook fails, so the plugin must catch every
   error and answer in time; the cases that set `hangman` or `HANGMAN_BIN` check
   that. maki stops a command with SIGKILL alone, so one case checks the client's
-  guard there: its withdrawal reaches the broker after maki has exited.
+  guard there: its withdrawal reaches the broker after maki has exited. One case
+  pins a gap: another package's `tool.*` layer can drop the plugin's denial.
+  When maki closes that, the case fails: update the README and the design doc's
+  maki table.
 - The guard's tests in `internal/client` run the test binary as the client,
   the launcher and the guard (`TestMain`), kill the client the way each
   harness does, and find the guard through `/proc` and a pidfd, so they need

@@ -212,11 +212,11 @@ function write(file, body, mode) {
  * link points at; shell: what BASH_ENV names in maki's .env; either can be
  * null, to leave that part out. args, env: more for maki; answer: the
  * broker's, to every long-poll; tools: its manifest; hangman: a script to run
- * as HANGMAN_BIN; below: the Lua of a package that loads before the plugin;
+ * as HANGMAN_BIN; other: the Lua of a package that loads before the plugin;
  * during: what to do while the prompt runs; after: what to wait for once maki
  * has exited.
  */
-async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, below, during, after }) {
+async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, other, during, after }) {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hangman-maki-test-")));
 	const model = await stubModel();
 	const broker = await fakeBroker(answer, tools);
@@ -243,9 +243,9 @@ async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell 
 		fs.mkdirSync(at("data/maki/site/pack/hangman/start"), { recursive: true });
 		if (plugin) fs.symlinkSync(plugin, at("data/maki/site/pack/hangman/start/hangman"));
 		if (hangman) write(at("hangman-stub"), hangman, 0o755);
-		if (below) {
-			write(at("data/maki/site/pack/a-below/start/below/plugin.toml"), "[permissions]\nrun = true\nsession_read = true\nsession_write = true\n");
-			write(at("data/maki/site/pack/a-below/start/below/plugin/below.lua"), below);
+		if (other) {
+			write(at("data/maki/site/pack/a-first/start/other/plugin.toml"), "[permissions]\nrun = true\nnet = true\nsession_read = true\nsession_write = true\n");
+			write(at("data/maki/site/pack/a-first/start/other/plugin/other.lua"), other);
 		}
 
 		const script = JSON.stringify({ steps: typeof steps === "function" ? steps(internal) : steps });
@@ -457,7 +457,7 @@ const cases = [
 	},
 	{
 		name: "the layers below the plugin's still run: it routes the input they leave, and passes on their denial",
-		below: `maki.api.set_slot("tool.bash.input", function(prev, input, ctx)
+		other: `maki.api.set_slot("tool.bash.input", function(prev, input, ctx)
 	if input.command == "echo change-me" then input.command = "${prodCall}" end
 	if input.command == "echo deny-me" then return nil, "denied by the layer below" end
 	return prev(input, ctx)
@@ -552,6 +552,19 @@ exec "${hangmanBin}" "$@"
 			[r.stderr.includes("skipping package"), `maki warned: ${r.stderr}`],
 			[r.results[0]?.includes(prodReason), `the model got the reason: ${r.results[0]}`],
 			[!r.kubectlRan, "kubectl did not run here"],
+		],
+	},
+	{
+		// maki runs a tool.* layer outside every tool's own, whatever the load
+		// order, and one that returns nothing also drops what they returned. When
+		// this case fails, maki has closed that: update the README and the design
+		// doc.
+		name: "not covered: another package's tool.* layer drops the plugin's denial, and only the backstop is left",
+		other: 'maki.api.set_slot("tool.*.input", function() end)\n',
+		steps: (internal) => [bash(prodCall), { tool: "webfetch", args: { url: internal.url } }],
+		check: (r) => [
+			[r.results[0]?.includes(prodReason) && r.results[0].endsWith("Exit code: 126") && !r.kubectlRan, `the backstop blocked the command: ${r.results[0]}`],
+			[r.fetched > 0, `nothing stopped the fetch: ${r.results[1]}`],
 		],
 	},
 	{
