@@ -71,7 +71,6 @@ type View struct {
 	// Vet is the AI vetter's state and report, or nil when the request
 	// wasn't vetted. What the model wrote in it is untrusted text.
 	Vet         *vet.Result
-	Analysis    analyze.Analysis
 	ID          string
 	Code        string
 	Host        string
@@ -84,6 +83,7 @@ type View struct {
 	Status      protocol.Status
 	Argv        []string
 	AuxFiles    []protocol.AuxFile
+	Analysis    analyze.Analysis
 	// TimeoutSec is how long the request may run once it starts: its own
 	// timeout_sec, or the broker's default. It is 0 when an earlier broker
 	// took the request and it gave no timeout_sec: that broker's default

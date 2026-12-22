@@ -53,7 +53,9 @@ boundary.
 The analyzer reads a command for routing in a mode of its own
 (`Analyzer.Routing`): it records every program run with its arguments, and the
 hosts given to network clients, and it skips a `hangman` call's arguments,
-which are bound for vm-ops. Each kube context, AWS profile and host the
+which are bound for vm-ops. It does record a call of `hangman run` or
+`hangman wait`, which waits for the operator (`waits` in `--json`): a harness
+that stops a command at a timeout gives that one longer. Each kube context, AWS profile and host the
 command names is checked against the rules that list that kind, and each
 program run against the rules that name that program, in order; the first
 match decides, and a command goes through hangman if anything in it does.

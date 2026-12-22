@@ -160,6 +160,9 @@ func (w *walker) command(words []string, lits []bool, line int) (string, bool) {
 		args := words[i+1:]
 		if w.routing && base == "hangman" {
 			// Its arguments are what vm-ops will run, not what runs here.
+			if len(args) > 0 && (args[0] == "run" || args[0] == "wait") {
+				w.a.Waits = true
+			}
 			return base, true
 		}
 		next := innerCommand(base, args)

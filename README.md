@@ -227,6 +227,8 @@ blocked = ["kubectl get pods"]
 - `require` blocks a call that names no target, which would use vm-dev's default
   context or profile, where routing can't see it.
 - A `hangman` call's own arguments are skipped: they are bound for vm-ops.
+  `--json` says whether the command waits for the operator (`waits`): it calls
+  `hangman run` or `hangman wait`.
 - A misspelled setting is an error, so a rule can't be silently missing.
 - `hangman route --test` checks the commands in `[route.tests]`, both ways.
 

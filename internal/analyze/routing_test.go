@@ -48,6 +48,35 @@ func TestRoutingSkipsHangman(t *testing.T) {
 	}
 }
 
+// TestRoutingWaits pins what counts as waiting for the operator: a call of
+// hangman run or hangman wait, however it is written, and not a command that
+// only mentions one. A harness gives such a command a longer timeout, so a
+// miss cuts the wait short, and a mention would lose the timeout it was given.
+func TestRoutingWaits(t *testing.T) {
+	for script, want := range map[string]bool{
+		`hangman run -d x -- kubectl --context prod get pods`:    true,
+		`hangman wait 0198 --wait 15m`:                           true,
+		`"hangman" run -d x -- ls`:                               true,
+		"hangman \\\n  run -d x -- ls":                           true,
+		`~/.local/bin/hangman run -d x -- ls | jq .`:             true,
+		`cd /tmp && HANGMAN_SESSION=x timeout 60 hangman run ls`: true,
+		`bash -c 'hangman run -d x -- ls'`:                       true,
+		`out=$(hangman wait 0198)`:                               true,
+		"hangman run -d x --bash - <<'EOF'\nls\nEOF":             true,
+		`echo 'docs: hangman run' > note; sleep 12`:              false,
+		`git commit -m "docs: say what hangman wait does"`:       false,
+		`grep -c 'hangman run' README.md`:                        false,
+		"cat > note <<'EOF'\nhangman run -d x -- ls\nEOF":        false,
+		`hangman tools; hangman cancel 0198`:                     false,
+		`hangman route --bash - <<<'hangman run ls'`:             false,
+		`./run hangman run`:                                      false,
+	} {
+		if a := routeBash(t, script); a.Waits != want || a.ParseError != "" {
+			t.Errorf("%s: waits = %v, want %v (parse error %q)", script, a.Waits, want, a.ParseError)
+		}
+	}
+}
+
 // TestRoutingInvocations pins that every program run is recorded with its
 // own arguments, through wrappers and pipes.
 func TestRoutingInvocations(t *testing.T) {

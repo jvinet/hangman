@@ -201,7 +201,9 @@ What to decide for (exactly one):
   --test           Check the rules against the commands in [route.tests].
 
 Options:
-  --json           Print the decision as JSON: to, reason and matches.
+  --json           Print the decision as JSON: to, reason, matches, and
+                   waits: whether the command calls hangman run or hangman
+                   wait, so that it lasts until the operator answers.
 
 The decision is one of:
   local    run it here

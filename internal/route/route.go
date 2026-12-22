@@ -89,11 +89,15 @@ type Match struct {
 }
 
 // Decision is where a command goes. Reason is written for the agent, and
-// is empty for Local.
+// is empty for Local. Waits says that the command calls hangman run or
+// hangman wait, so a harness that stops a command at a timeout must give it
+// longer. It is always in the JSON, so a harness that needs it can tell a
+// hangman from before it.
 type Decision struct {
 	To      string  `json:"to"`
 	Reason  string  `json:"reason,omitempty"`
 	Matches []Match `json:"matches,omitempty"`
+	Waits   bool    `json:"waits"`
 }
 
 // Load reads the [route] section of the client config at path. A missing
@@ -284,7 +288,7 @@ func (c *Config) Decide(a *analyze.Analysis) Decision {
 	if a.ParseError != "" {
 		return Decision{To: Blocked, Reason: parseReason(a.ParseError)}
 	}
-	d := Decision{To: Local}
+	d := Decision{To: Local, Waits: a.Waits}
 	var decided []bool
 	d.Matches, decided = c.matches(a)
 	if slices.ContainsFunc(d.Matches, func(m Match) bool { return m.To == Hangman }) {
