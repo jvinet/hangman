@@ -38,8 +38,7 @@ func shellScript(base string, args []string) scriptSource {
 		a := args[i]
 		takesValue, long := shellLongOpts[strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")]
 		switch {
-		case a == "" && !c:
-			// Built at run time: a file, or more options, as in bash $OPTS -c CODE.
+		case !c && isExpansion(a):
 			unknown = true
 		case a == "" || !strings.ContainsAny(a[:1], "-+"):
 			return shellOperand(args[i:], c, s, unknown)
@@ -58,6 +57,13 @@ func shellScript(base string, args []string) scriptSource {
 		i++
 	}
 	return shellOperand(nil, c, s, unknown)
+}
+
+// isExpansion reports whether an argument, as codeWord gives it or as the ""
+// of a word that isn't literal, starts with something built at run time. That
+// can be a file, or more options, as in bash $OPTS -c CODE.
+func isExpansion(a string) bool {
+	return a == "" || a[0] == '$' || a[0] == '`'
 }
 
 // shellCluster returns the options in a cluster, and how many arguments after

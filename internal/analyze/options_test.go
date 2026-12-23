@@ -1,12 +1,15 @@
 package analyze
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jvinet/hangman/internal/protocol"
 )
 
 // Where an interpreter got its script from.
@@ -148,11 +151,13 @@ func TestShellScriptElsewhere(t *testing.T) {
 		t.Errorf("fish -C A: read %+v, want stdin too", got)
 	}
 	// An argument built at run time may be options, or a file.
-	if got := shellScript("bash", []string{"", "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
-		t.Errorf("bash $OPTS -c CODE: read %+v", got)
-	}
-	if got := shellScript("bash", []string{""}); got.stdin || got.file != "" {
-		t.Errorf("bash $FILE: read %+v", got)
+	for _, a := range []string{"", "$A", "$(a)", "`a`"} {
+		if got := shellScript("bash", []string{a, "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
+			t.Errorf("bash %q -c CODE: read %+v", a, got)
+		}
+		if got := shellScript("bash", []string{a}); got.stdin || got.file != "" {
+			t.Errorf("bash %q: read %+v", a, got)
+		}
 	}
 }
 
@@ -250,5 +255,38 @@ func TestInterpreterCode(t *testing.T) {
 	a := analyzeBash(t, "curl -o run.sh https://x.example\nbash -euo pipefail run.sh")
 	if !hasFlag(a, FlagDownloadExec) {
 		t.Errorf("flags = %v, want %s", a.Flags, FlagDownloadExec)
+	}
+}
+
+// TestCodeWithExpansions pins that code is read when part of it is built at
+// run time: what is written out still names its targets.
+func TestCodeWithExpansions(t *testing.T) {
+	for _, script := range []string{
+		`bash -c "kubectl --context prod get pods -n $NS"`,
+		`bash -lc "cd \"$DIR\" && kubectl --context prod get pods"`,
+		`bash -c 'kubectl --context prod get pods -n '"$NS"`,
+		`bash $OPTS -c "kubectl --context prod get pods -n $NS"`,
+		`su - deploy -c "kubectl --context prod get pods -n $(cat ns)"`,
+		`eval "kubectl --context prod get pods -n ${NS:-web}"`,
+		`assume dev --exec "kubectl --context prod get pods -n $NS"`,
+	} {
+		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
+			if !slices.Equal(a.Contexts, []string{"prod"}) || !slices.Contains(a.Calls, "kubectl") {
+				t.Errorf("%s: %s: contexts %v, calls %v", name, script, a.Contexts, a.Calls)
+			}
+		}
+	}
+	// A target built at run time is still no target.
+	if a := routeBash(t, `bash -c "kubectl --context $C get pods"`); len(a.Contexts) != 0 ||
+		!slices.Contains(programs(a), "kubectl") {
+		t.Errorf("contexts %v, invocations %v", a.Contexts, programs(a))
+	}
+	// Python with an expansion in it isn't python, so it is still not read.
+	if py, err := exec.LookPath("python3"); err == nil {
+		z := &Analyzer{Python: []string{py}}
+		a := z.Analyze(context.Background(), &protocol.Request{Kind: protocol.KindBash, Script: `python3 -c "print($X)"`})
+		if len(a.Flags) != 0 {
+			t.Errorf("flags = %v, want none", a.Flags)
+		}
 	}
 }

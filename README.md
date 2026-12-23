@@ -219,7 +219,9 @@ blocked = ["kubectl get pods"]
   `AWS_PROFILE`, `assume`) and the hosts given to curl, wget and other HTTP
   clients, through wrappers, `eval`, `assume --exec`, the code a shell, `su` or
   python gets from `-c`, in a cluster of options too (`bash -lc`), and heredocs
-  fed to one. A URL in a commit message or an `echo` is not a host.
+  fed to one. Shell code may have expansions in it (`bash -c "... $NS"`): a
+  target built at run time isn't read, and the rest is. A URL in a commit
+  message or an `echo` is not a host.
 - Each target is checked against the rules in order, and the first match
   decides. A command goes through hangman if anything in it does.
 - A `program` rule matches that program's calls, and `args` match its arguments

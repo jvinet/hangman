@@ -61,6 +61,7 @@ func TestRoutingWaits(t *testing.T) {
 		`cd /tmp && HANGMAN_SESSION=x timeout 60 hangman run ls`: true,
 		`bash -c 'hangman run -d x -- ls'`:                       true,
 		`bash -lc 'hangman run -d x -- ls'`:                      true,
+		`bash -c "hangman run -d x -- ls $DIR"`:                  true,
 		`out=$(hangman wait 0198)`:                               true,
 		"hangman run -d x --bash - <<'EOF'\nls\nEOF":             true,
 		`echo 'docs: hangman run' > note; sleep 12`:              false,

@@ -116,7 +116,7 @@ func (z *Analyzer) Analyze(ctx context.Context, req *protocol.Request) Analysis 
 		// that name (printf, echo, test).
 		a.Calls = appendUnique(a.Calls, req.Argv[0])
 		w := z.newWalker(&a)
-		w.command(req.Argv, nil, 1)
+		w.command(req.Argv, nil, req.Argv, 1)
 		z.pythonSnippets(ctx, &a, *w.pySnippets)
 		textFlags(&a, "argv", strings.Join(req.Argv, " "))
 	case protocol.KindBash:

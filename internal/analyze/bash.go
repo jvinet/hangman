@@ -141,15 +141,19 @@ func (w *walker) call(c *syntax.CallExpr) {
 	if !lits[0] && usesAny(c.Args[0], isDecoderOrDownloader) {
 		w.a.addFlag(FlagDecodeExec, "the command name comes from decoded or downloaded data", line)
 	}
-	if name, ok := w.command(words, lits, line); ok && isInterpreter(name) {
+	code := make([]string, len(c.Args))
+	for i, arg := range c.Args {
+		code[i] = w.codeWord(arg)
+	}
+	if name, ok := w.command(words, lits, code, line); ok && isInterpreter(name) {
 		w.substitutedInput(name, c.Args, line)
 	}
 }
 
 // command records one simple command given as words, following wrappers
-// such as sudo, env and timeout to the program they run. It returns the
-// innermost program's base name.
-func (w *walker) command(words []string, lits []bool, line int) (string, bool) {
+// such as sudo, env and timeout to the program they run. code is the words
+// as codeWord gives them. It returns the innermost program's base name.
+func (w *walker) command(words []string, lits []bool, code []string, line int) (string, bool) {
 	for i := 0; i < len(words); {
 		if !literalAt(lits, i) || words[i] == "" {
 			w.a.addFlag(FlagDynamicCommand, "a command name is built at run time", line)
@@ -180,7 +184,7 @@ func (w *walker) command(words []string, lits []bool, line int) (string, bool) {
 		}
 		w.ranDownload(name, line)
 		w.namedTargets(base, own)
-		w.semantics(base, args, allLiteral(lits, i+1, len(words)), line)
+		w.semantics(base, args, code[i+1:], line)
 		w.recordDownload(base, args)
 		if next < 0 {
 			return base, true
@@ -198,54 +202,44 @@ func literalAt(lits []bool, i int) bool {
 	return i < len(lits) && lits[i]
 }
 
-func allLiteral(lits []bool, from, to int) bool {
-	for i := from; i < to; i++ {
-		if !literalAt(lits, i) {
-			return false
-		}
-	}
-	return true
-}
-
 // semantics handles commands that run code they are given: eval, source,
-// shells and interpreters, and Granted's assume.
-func (w *walker) semantics(base string, args []string, allLit bool, line int) {
+// shells and interpreters, and Granted's assume. code is args as codeWord
+// gives them.
+func (w *walker) semantics(base string, args, code []string, line int) {
 	switch {
 	case base == "eval":
 		w.a.addFlag(FlagEval, "eval runs a string as shell code", line)
-		if allLit && len(args) > 0 {
-			w.nested(strings.Join(args, " "), line)
-		}
+		w.nested(strings.Join(code, " "), line)
 	case base == "source" || base == ".":
 		w.a.addFlag(FlagSource, "sources "+firstOr(args, "a file"), line)
 	case base == "assume":
-		w.assume(args, line)
+		w.assume(args, code, line)
 	case base == "env":
 		w.envAssigns(args, line)
 	case isInterpreter(base) || base == "su":
-		w.interpreter(base, args, line)
+		w.interpreter(base, args, code, line)
 	}
 }
 
 // interpreter follows the code that a shell, su or python is given as an
 // argument (bash -lc CODE), and flags a run of a script the request downloaded.
-func (w *walker) interpreter(base string, args []string, line int) {
+func (w *walker) interpreter(base string, args, code []string, line int) {
 	switch {
 	case isShell(base):
-		src := shellScript(base, args)
-		for _, code := range src.code {
-			w.nested(code, line)
+		src := shellScript(base, code)
+		for _, c := range src.code {
+			w.nested(c, line)
 		}
 		w.interpreterFile(base, src.file, line)
 	case isPython(base):
 		src := pythonScript(args)
-		for _, code := range src.code {
-			*w.pySnippets = append(*w.pySnippets, pySnippet{code: code, line: line})
+		for _, c := range src.code {
+			*w.pySnippets = append(*w.pySnippets, pySnippet{code: c, line: line})
 		}
 		w.interpreterFile(base, src.file, line)
 	case base == "su":
-		for _, code := range suCode(args) {
-			w.nested(code, line)
+		for _, c := range suCode(code) {
+			w.nested(c, line)
 		}
 	default:
 		for _, a := range args {
@@ -460,19 +454,19 @@ func unescapeHeredoc(s string) string {
 }
 
 // assume is Granted's wrapper: `assume [flags] PROFILE --exec "CMD"`.
-func (w *walker) assume(args []string, line int) {
+func (w *walker) assume(args, code []string, line int) {
 	valueOpts := setOf("--exec", "-x", "--region", "-r", "--duration", "-d",
 		"--mfa-token", "--service", "-s", "--role", "--sso-start-url", "--sso-region",
 		"--browser-profile", "--console-destination")
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if v, ok := strings.CutPrefix(a, "--exec="); ok {
+		if v, ok := strings.CutPrefix(code[i], "--exec="); ok {
 			w.nested(v, line)
 			continue
 		}
 		if valueOpts[a] && i+1 < len(args) {
 			if a == "--exec" || a == "-x" {
-				w.nested(args[i+1], line)
+				w.nested(code[i+1], line)
 			}
 			i++
 			continue
@@ -706,6 +700,36 @@ func literalWord(w *syntax.Word) (string, bool) {
 		}
 	}
 	return sb.String(), true
+}
+
+// codeWord returns the text of a word that a command may run as code. Its
+// expansions are kept as written, so `bash -c "kubectl get pods -n $NS"` still
+// shows its kubectl.
+func (w *walker) codeWord(word *syntax.Word) string {
+	var sb strings.Builder
+	for _, p := range word.Parts {
+		q, ok := p.(*syntax.DblQuoted)
+		if !ok || q.Dollar {
+			sb.WriteString(w.codePart(p, unescapeBare))
+			continue
+		}
+		for _, part := range q.Parts {
+			sb.WriteString(w.codePart(part, unescapeDouble))
+		}
+	}
+	return sb.String()
+}
+
+func (w *walker) codePart(p syntax.WordPart, unescape func(string) string) string {
+	switch p := p.(type) {
+	case *syntax.Lit:
+		return unescape(p.Value)
+	case *syntax.SglQuoted:
+		if !p.Dollar {
+			return p.Value
+		}
+	}
+	return w.slice(p)
 }
 
 func unescapeBare(s string) string {
