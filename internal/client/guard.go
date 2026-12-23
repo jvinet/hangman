@@ -29,13 +29,18 @@ import (
 // outright runs nothing, so its request stayed pending in the operator's
 // console with nobody waiting for the result.
 //
-// So hangman run and hangman wait start a guard before they submit: a
+// Some stop nothing: when maki's terminal closes, or maki itself is killed, its
+// commands live on. The client sees that nobody can read its stderr any more,
+// and stops as it does on SIGTERM (stopWhenUnread).
+//
+// For the rest, hangman run and hangman wait start a guard before they submit: a
 // process that holds the read end of a pipe whose write end only the client
 // has. The client writes guardDone when it stops on its own terms: the
 // request was decided, --wait passed, the broker was out of reach, or the
 // client withdrew the request itself. When the pipe closes without it, the
-// client is gone, and the guard withdraws the request as the client would
-// have, and runs the notify command's end if the client's wait was open.
+// client is gone, or was interrupted before the broker answered its submit
+// (abandon), and the guard withdraws the request as the client would have, and
+// runs the notify command's end if the client's wait was open.
 //
 // The guard has to outlive whatever the harness kills:
 //
@@ -143,6 +148,13 @@ func (g *guard) done() {
 	if g != nil {
 		g.tell(guardDone)
 		_ = g.w.Close() //nolint:errcheck // the guard ends at the byte or at EOF
+	}
+}
+
+// abandon leaves the request to the guard, as the client's death does.
+func (g *guard) abandon() {
+	if g != nil {
+		_ = g.w.Close() //nolint:errcheck // the guard ends at EOF; done then has nothing to tell
 	}
 }
 

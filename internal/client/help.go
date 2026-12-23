@@ -97,8 +97,11 @@ DUR is a number and a unit: 90s, 5m, 1h30m.
 
 Ctrl-C or SIGTERM while the request is pending withdraws it, and so does
 SIGKILL: hangman starts a process beside itself, hangman guard, that
-withdraws the request when hangman dies with it still pending. Once it
-is approved, the command carries on; hangman wait ID picks it up.
+withdraws the request when hangman dies with it still pending. hangman
+also withdraws it once nobody can read its stderr: the terminal closed,
+or the harness is gone. Don't pipe stderr into head -1, which ends after
+the first line. Once a request is approved, the command carries on;
+hangman wait ID picks it up.
 A request that nobody approves expires, after 15 minutes by default.
 
 Exit status: the command's own, or 128+N when signal N ended it. Otherwise:
@@ -141,9 +144,9 @@ and prints it the way hangman run does.
               and the request carries on. Default 90s, or HANGMAN_WAIT.
   --json      Print the whole response as JSON on stdout instead.
 
-Ctrl-C, SIGTERM or SIGKILL while the request is pending withdraws it, as
-for hangman run. The exit status is the same as hangman run's: see
-hangman run --help.
+Ctrl-C, SIGTERM, SIGKILL or a stderr that nobody can read any more
+withdraws the request while it is pending, as for hangman run. The exit
+status is the same as hangman run's: see hangman run --help.
 `,
 }
 

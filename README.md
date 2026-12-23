@@ -79,7 +79,8 @@ hangman route --bash FILE|-   # does this command run here, or go to vm-ops? (se
   to `HANGMAN_WAIT`. Past it, the client exits 75 and prints the
   `hangman wait ID` to run.
 - Ctrl-C while the request is pending withdraws it, and so does a kill the
-  client can't catch: see [When the client is killed](#when-the-client-is-killed).
+  client can't catch, or the end of whatever reads its stderr: see
+  [When the client is killed](#when-the-client-is-killed).
 
 Any other outcome prints one `hangman: <status>: ...` line on stderr. The exit
 codes are:
@@ -153,14 +154,15 @@ withdrawal short. A client killed that way runs nothing, so its pending request
 stayed in the console with nobody waiting for the result.
 
 So `hangman run` and `hangman wait` start a guard, `hangman guard` in `ps`,
-before they submit:
+before they submit, which withdraws the request when the client dies:
 
 - The client and the guard share a pipe. The client stands the guard down
   whenever it stops on its own terms: the request was decided, `--wait`
   passed (the request stays pending, for `hangman wait`), the broker was out
   of reach, or the client withdrew the request itself on Ctrl-C or SIGTERM.
-  When the pipe closes without that, the client is gone, and the guard
-  withdraws the request. One that is no longer pending stays as it is.
+  When the pipe closes without that, the client is gone, or was interrupted
+  before the broker answered its submit, and the guard withdraws the request.
+  One that is no longer pending stays as it is.
 - When the client's wait was open, the guard also runs the notify command's
   `end`, with the client's `HANGMAN_PID`, so a tab that showed the wait stops
   showing it.
@@ -177,6 +179,17 @@ before they submit:
 - A kill that takes a whole cgroup, as stopping a systemd unit does, takes the
   guard too. A client that can't start its guard says so on stderr
   (`hangman: warning: no guard for request ...`) and goes on.
+
+A harness can also go without stopping its commands: maki does when its terminal
+closes, and when it is killed. The client gets no signal then, so it watches its
+stderr, and withdraws the request, as on Ctrl-C, once nobody can read it:
+
+- That takes a pipe, a socket or a terminal. When stderr is a file, as under
+  Claude Code, or goes to `/dev/null` or another program (`2>&1 | tail -1`), the
+  client goes on waiting, and the request stays pending until you decide it or it
+  expires.
+- `hangman run ... 2>&1 | head -1` withdraws the request as soon as `head` has
+  its line: the rest of the output would be lost.
 
 ## Routing: what runs here and what goes to vm-ops
 
@@ -542,8 +555,9 @@ Then restart maki.
   or its `--background-timeout` runs out, and on ACP's `session/cancel` and
   `session/close`. So the client's guard withdraws the request (see
   [When the client is killed](#when-the-client-is-killed)), and the stopped
-  call's output doesn't say so. Closing maki's terminal stops nothing: the
-  client lives on, and its request stays pending.
+  call's output doesn't say so. Closing maki's terminal, or killing maki, stops
+  nothing, but the client sees that nobody reads its output any more, and
+  withdraws the request itself, unless its stderr goes elsewhere.
 - The system prompt, a subagent's included, gets a `<hangman>` section: how to
   use hangman, the routing rules and `hangman tools`. In the TUI, it is built at
   the session's first prompt, and while routing is broken, again at each one.

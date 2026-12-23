@@ -634,6 +634,21 @@ exec "${hangmanBin}" "$@"
 		],
 	},
 	{
+		// maki stops nothing when it is killed, or when its terminal closes. The
+		// client gets no signal: it stops because nobody reads its stderr.
+		name: "a pending hangman run outlives a maki that is killed, and withdraws its request itself",
+		steps: [bash(`${pendingRun.replace("run", "run --wait 15m")} | cat`)],
+		during: async ({ broker, child }) => {
+			await broker.calls.until((calls) => calls.includes("GET /v1/requests/ID"));
+			child.kill("SIGKILL");
+		},
+		after: ({ broker }) => broker.calls.until((calls) => calls.includes("DELETE /v1/requests/ID")),
+		check: (r) => [
+			[r.code === null, `maki was killed: exit ${r.code}`],
+			[submitted(r) && withdrawn(r), `the withdrawal reached the broker: ${r.calls}`],
+		],
+	},
+	{
 		// maki stops a command with SIGKILL alone: on Esc, at a timeout, and when a
 		// run is interrupted, which is what this case does. The client can't
 		// withdraw its request then: the withdrawal is its guard's.

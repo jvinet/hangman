@@ -25,7 +25,7 @@ import (
 )
 
 // TestMain lets this test binary stand in for the hangman binary: as the
-// client a harness runs (run), and as the launcher and the guard the client
+// client a harness runs (run, wait), and as the launcher and the guard the client
 // starts from /proc/self/exe (guard).
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
@@ -33,6 +33,8 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case "run":
 			os.Exit(Run(os.Args[2:], o))
+		case "wait":
+			os.Exit(Wait(os.Args[2:], o))
 		case "guard":
 			os.Exit(GuardMain(os.Args[2:]))
 		}
@@ -252,14 +254,25 @@ type clientProc struct {
 	// harness left open in it, reach EOF: once no process holds them.
 	closed chan struct{}
 	stderr *bytes.Buffer
+	// reader is the end that the harness reads its stderr from.
+	reader *os.File
 	exited chan error
 	record func() []string
 	pid    int
 }
 
-// startClient runs `hangman run` (this binary, see TestMain) against url,
-// with a notify command that records each run, and ARGS after -d.
+// startClient runs `hangman run` against url, with ARGS after -d.
 func startClient(t *testing.T, url string, args ...string) *clientProc {
+	t.Helper()
+	if len(args) == 0 {
+		args = []string{"--", "kubectl", "--context", "prod", "get", "pods"}
+	}
+	return startHangman(t, url, append([]string{"run", "-d", "guard test"}, args...)...)
+}
+
+// startHangman runs hangman (this binary, see TestMain) with args against url,
+// with a notify command that records each run.
+func startHangman(t *testing.T, url string, args ...string) *clientProc {
 	t.Helper()
 	dir := t.TempDir()
 	notify := filepath.Join(dir, "notify")
@@ -283,10 +296,7 @@ func startClient(t *testing.T, url string, args ...string) *clientProc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(args) == 0 {
-		args = []string{"--", "kubectl", "--context", "prod", "get", "pods"}
-	}
-	cmd := exec.Command(self, append([]string{"run", "-d", "guard test"}, args...)...)
+	cmd := exec.Command(self, args...)
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "HANGMAN_") {
@@ -313,7 +323,7 @@ func startClient(t *testing.T, url string, args ...string) *clientProc {
 		ends = append(ends, w)
 		dst := io.Discard
 		if len(ends) == 2 {
-			dst = p.stderr
+			dst, p.reader = p.stderr, r
 		}
 		readers.Go(func() { _, _ = io.Copy(dst, r); _ = r.Close() })
 	}
@@ -535,7 +545,7 @@ func TestGuardStandsDown(t *testing.T) {
 		name  string
 		hooks func(found <-chan struct{}) opsHooks
 		args  []string
-		stop  func(p *clientProc, b *opsBroker) // after the guard is found
+		stop  func(t *testing.T, p *clientProc, b *opsBroker) // after the guard is found
 		code  int
 		want  []string // the notify command's runs, without the pid
 		dels  int
@@ -567,8 +577,9 @@ func TestGuardStandsDown(t *testing.T) {
 		},
 		{
 			name: "SIGTERM: the client withdraws the request itself",
-			stop: func(p *clientProc, b *opsBroker) {
-				<-b.polled
+			stop: func(t *testing.T, p *clientProc, b *opsBroker) {
+				t.Helper()
+				within(t, b.polled, "long-poll")
 				_ = syscall.Kill(-p.pid, syscall.SIGTERM)
 			},
 			code: ExitPending, want: []string{"wait K7QX pending", "end K7QX pending"}, dels: 1,
@@ -585,7 +596,11 @@ func TestGuardStandsDown(t *testing.T) {
 			}
 			post := h.post
 			h.post = func(w http.ResponseWriter, r *http.Request, id string) {
-				<-found
+				select {
+				case <-found:
+				case <-r.Context().Done(): // there was no guard, and the test failed
+					return
+				}
 				if post != nil {
 					post(w, r, id)
 					return
@@ -597,7 +612,7 @@ func TestGuardStandsDown(t *testing.T) {
 			_, pidfd := guardOf(t, within(t, b.posted, "submit"))
 			close(found)
 			if tc.stop != nil {
-				tc.stop(p, b)
+				tc.stop(t, p, b)
 			}
 			code := 0
 			if err := within(t, p.exited, "exit of the client"); err != nil {
@@ -685,4 +700,165 @@ func TestGuardWaitsForASubmitOnTheWay(t *testing.T) {
 	if len(p.record()) != 0 {
 		t.Fatalf("the notify command ran with no wait open: %q", p.record())
 	}
+}
+
+// pendingOnce answers the first long-poll with pending, as the broker answers
+// hangman wait's, and holds the next ones.
+func pendingOnce() func(w http.ResponseWriter, r *http.Request) {
+	var polls atomic.Int32
+	return func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) > 1 {
+			<-r.Context().Done()
+			return
+		}
+		answer(w, http.StatusOK, protocol.Response{ID: r.PathValue("id"), Status: protocol.StatusPending, Code: "K7QX"})
+	}
+}
+
+// A killed hangman wait has its request withdrawn, as a killed hangman run has.
+func TestGuardWithdrawsForAKilledWait(t *testing.T) {
+	b := newOpsBroker(t, opsHooks{get: pendingOnce()})
+	const id = "0198c0de-0000-7000-8000-000000000000"
+	p := startHangman(t, b.url, "wait", id, "--wait", "15m")
+	within(t, b.polled, "long-poll")
+	within(t, b.polled, "second long-poll")
+	_, pidfd := guardOf(t, id)
+	_ = syscall.Kill(-p.pid, syscall.SIGKILL)
+	if got := within(t, b.deletes, "withdrawal"); got != id {
+		t.Fatalf("withdrew %q, want %q", got, id)
+	}
+	waitExit(t, pidfd)
+	pid := strconv.Itoa(p.pid)
+	sameLines(t, "the notify command", p.record(), []string{"wait K7QX pending " + pid, "end K7QX canceled " + pid})
+}
+
+// A client interrupted before the broker answered its submit can't tell
+// whether the broker has the request. It leaves that to its guard.
+func TestGuardWithdrawsACutSubmit(t *testing.T) {
+	b := newOpsBroker(t, opsHooks{post: func(_ http.ResponseWriter, r *http.Request, _ string) {
+		<-r.Context().Done() // the client stops first
+	}})
+	p := startClient(t, b.url)
+	id := within(t, b.posted, "submit")
+	_, pidfd := guardOf(t, id)
+	_ = syscall.Kill(-p.pid, syscall.SIGTERM)
+	if got := within(t, b.deletes, "withdrawal"); got != id {
+		t.Fatalf("withdrew %q, want %q", got, id)
+	}
+	waitExit(t, pidfd)
+	var exit *exec.ExitError
+	if err := within(t, p.exited, "exit of the client"); !errors.As(err, &exit) || exit.ExitCode() != ExitPending {
+		t.Fatalf("the client: %v, want exit %d; stderr %q", err, ExitPending, p.errText())
+	}
+	if !strings.Contains(p.errText(), "hangman: canceled: interrupted; request "+id) {
+		t.Fatalf("stderr %q", p.errText())
+	}
+}
+
+// TestClientStopsWhenUnread: maki stops nothing when its terminal closes or
+// it is killed, so the client gets no signal. It withdraws its request once
+// nobody can read its stderr, on its own terms: once, with its own exit code.
+func TestClientStopsWhenUnread(t *testing.T) {
+	const id = "0198c0de-0000-7000-8000-000000000000"
+	for name, args := range map[string][]string{
+		"run":  {"run", "-d", "guard test", "--", "kubectl", "--context", "prod", "get", "pods"},
+		"wait": {"wait", id},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newOpsBroker(t, opsHooks{get: pendingOnce()})
+			p := startHangman(t, b.url, args...)
+			within(t, b.polled, "long-poll")
+			within(t, b.polled, "second long-poll")
+			want := id
+			if name == "run" {
+				want = within(t, b.posted, "submit")
+			}
+			_, pidfd := guardOf(t, want)
+			_ = p.reader.Close()
+			if got := within(t, b.deletes, "withdrawal"); got != want {
+				t.Fatalf("withdrew %q, want %q", got, want)
+			}
+			var exit *exec.ExitError
+			if err := within(t, p.exited, "exit of the client"); !errors.As(err, &exit) || exit.ExitCode() != ExitPending {
+				t.Fatalf("the client: %v, want exit %d", err, ExitPending)
+			}
+			waitExit(t, pidfd)
+			if !noMore(b.deletes) {
+				t.Fatal("withdrew twice")
+			}
+			pid := strconv.Itoa(p.pid)
+			sameLines(t, "the notify command", p.record(), []string{"wait K7QX pending " + pid, "end K7QX pending " + pid})
+		})
+	}
+}
+
+// openPty returns a new pseudo-terminal's two ends.
+func openPty(t *testing.T) (master, terminal *os.File) {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = master.Close() })
+	fd := int(master.Fd())
+	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	terminal, err = os.OpenFile("/dev/pts/"+strconv.Itoa(n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = terminal.Close() })
+	return master, terminal
+}
+
+// TestUnread pins what counts as nobody reading: a pipe, a terminal or a
+// socket whose other end is gone, and nothing else that stderr can be. Node
+// gives its children sockets, so Pi and OpenCode do.
+func TestUnread(t *testing.T) {
+	is := func(what string, f *os.File, want bool) {
+		t.Helper()
+		if got := unread(int32(f.Fd()), 0); got != want {
+			t.Errorf("%s: unread %v, want %v", what, got, want)
+		}
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	is("a pipe", w, false)
+	_ = r.Close()
+	is("a pipe with no reader", w, true)
+	master, terminal := openPty(t)
+	is("a terminal", terminal, false)
+	_ = master.Close()
+	is("a closed terminal", terminal, true)
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness, socket := os.NewFile(uintptr(pair[0]), "harness"), os.NewFile(uintptr(pair[1]), "socket")
+	defer socket.Close()
+	is("a socket", socket, false)
+	_ = unix.Shutdown(pair[0], unix.SHUT_WR)
+	is("a socket whose reader writes nothing", socket, false)
+	_ = harness.Close()
+	is("a socket with no reader", socket, true)
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	is("the null device", null, false)
+	file, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	is("a file", file, false)
 }

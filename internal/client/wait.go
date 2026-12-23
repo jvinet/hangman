@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -17,6 +19,41 @@ import (
 )
 
 const maxPoll = 60 * time.Second
+
+// stopWhenUnread calls stop once nobody can read the client's stderr: the
+// harness that ran it is gone, or its terminal closed, without a signal to the
+// client. Nobody would get the result of a request approved after that.
+func stopWhenUnread(o IO, stop func()) {
+	if o.Stderr != io.Writer(os.Stderr) {
+		return // a test's
+	}
+	go func() {
+		if !unread(2, -1) {
+			return
+		}
+		// Caught, SIGPIPE no longer kills the client at the next line it
+		// writes, so it withdraws the request itself. An ignored one would
+		// be the notify command's too.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+		stop()
+	}()
+}
+
+// unread waits until nobody can read what is written to fd, a pipe, a socket or
+// a terminal, and reports whether that came within timeout milliseconds. A
+// negative timeout is no limit. A file, and the null device, never get there.
+func unread(fd int32, timeout int) bool {
+	// Neither needs asking for: POLLERR comes for a pipe, POLLHUP for a socket,
+	// and both for a terminal.
+	fds := []unix.PollFd{{Fd: fd}}
+	for {
+		n, err := unix.Poll(fds, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		return err == nil && n > 0 && fds[0].Revents&(unix.POLLERR|unix.POLLHUP) != 0
+	}
+}
 
 // follow long-polls until the request is final or waitFor passes. An
 // interrupt cancels a request that is still pending. n sees each response
@@ -185,6 +222,7 @@ func Wait(args []string, o IO) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	stopWhenUnread(o, stop)
 	// The request's status is unknown until the broker's first answer, so
 	// the notifier hasn't seen this one.
 	id := fs.Arg(0)

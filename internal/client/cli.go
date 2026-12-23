@@ -112,6 +112,7 @@ func Run(args []string, o IO) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	stopWhenUnread(o, stop)
 	// The guard starts before the submit, so no request of this client's
 	// goes unguarded, and stands down only on a return: a client that
 	// panics leaves the request to it, as one killed does.
@@ -210,6 +211,13 @@ func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *
 		return ExitFailed
 	}
 	resp, err := submit(ctx, c, body)
+	if err != nil && ctx.Err() != nil {
+		// The broker may have the request, or get it yet. The guard tries
+		// again when the broker doesn't know it.
+		g.abandon()
+		o.say("canceled: interrupted; request %s is withdrawn if the broker has it", req.ID)
+		return ExitPending
+	}
 	if code, done := submitError(err, &resp, o); done {
 		return code
 	}
