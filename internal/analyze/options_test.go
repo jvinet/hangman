@@ -252,16 +252,18 @@ func TestTrapAction(t *testing.T) {
 // like any call, in routing and in the review.
 func TestCommandsRunByOthers(t *testing.T) {
 	for script, want := range map[string][]string{
-		`trap 'kubectl delete pod x' EXIT`:                            {"kubectl"},
-		`trap "kubectl delete pod $P" EXIT INT`:                       {"kubectl"},
-		`f() { rm x; }; trap f EXIT`:                                  {"rm"},
-		`trap - EXIT; trap '' INT`:                                    nil,
-		`script -qc 'kubectl get pods' /dev/null`:                     {"script", "kubectl"},
-		`script -q log --command='kubectl get pods'`:                  {"script", "kubectl"},
-		`script -O c.log`:                                             {"script"},
-		`find . -name x -exec kubectl apply -f {} \;`:                 {"find", "kubectl"},
-		`find . -execdir sh -c 'kubectl apply -f "$1"' _ {} ';'`:      {"find", "sh", "kubectl"},
-		`find . -type f -exec grep -l + {} + -ok kubectl apply {} \;`: {"find", "grep", "kubectl"},
+		`trap 'kubectl delete pod x' EXIT`:                             {"kubectl"},
+		`trap "kubectl delete pod $P" EXIT INT`:                        {"kubectl"},
+		`f() { rm x; }; trap f EXIT`:                                   {"rm"},
+		`trap - EXIT; trap '' INT`:                                     nil,
+		`script -qc 'kubectl get pods' /dev/null`:                      {"script", "kubectl"},
+		`script -q log --command='kubectl get pods'`:                   {"script", "kubectl"},
+		`script -O c.log`:                                              {"script"},
+		`find . -name x -exec kubectl apply -f {} \;`:                  {"find", "kubectl"},
+		`find . -execdir sh -c 'kubectl apply -f "$1"' _ {} ';'`:       {"find", "sh", "kubectl"},
+		`find . -type f -exec grep -l + {} + -ok kubectl apply {} \;`:  {"find", "grep", "kubectl"},
+		`rtk kubectl get pods`:                                         {"rtk", "kubectl"},
+		`AWS_PROFILE=x rtk aws s3 ls && rtk -v curl https://a.example`: {"rtk", "aws", "curl"},
 	} {
 		if a := analyzeBash(t, script); !slices.Equal(a.Calls, want) {
 			t.Errorf("review: %s: calls %v, want %v", script, a.Calls, want)
@@ -272,6 +274,10 @@ func TestCommandsRunByOthers(t *testing.T) {
 				t.Errorf("routing: %s: invocations %v lack %s", script, programs(a), program)
 			}
 		}
+	}
+	a := routeBash(t, `rtk curl https://a.internal.example.com/`)
+	if !slices.Equal(a.Hosts, []string{"a.internal.example.com"}) {
+		t.Errorf("hosts = %v", a.Hosts)
 	}
 }
 

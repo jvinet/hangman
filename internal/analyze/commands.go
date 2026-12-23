@@ -40,6 +40,9 @@ var wrappers = map[string]wrapper{
 	"strace": {valueOpts: setOf("-o", "-e", "-p", "-s", "-u")},
 	// busybox APPLET ARG... runs the applet: busybox sh -c CODE.
 	"busybox": {},
+	// rtk PROGRAM ARG... runs the program and shortens its output. maki sends
+	// the agent's commands through it when it is installed.
+	"rtk": {},
 }
 
 // findExecs are find's actions that run a command.

@@ -212,11 +212,12 @@ function write(file, body, mode) {
  * link points at; shell: what BASH_ENV names in maki's .env; either can be
  * null, to leave that part out. args, env: more for maki; answer: the
  * broker's, to every long-poll; tools: its manifest; hangman: a script to run
- * as HANGMAN_BIN; other: the Lua of a package that loads before the plugin;
+ * as HANGMAN_BIN; bin: more programs for its PATH, by name, as scripts; other:
+ * the Lua of a package that loads before the plugin;
  * during: what to do while the prompt runs; after: what to wait for once maki
  * has exited.
  */
-async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, other, during, after }) {
+async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell = backstop, args = [], env = {}, answer, tools, hangman, bin = {}, other, during, after }) {
 	const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hangman-maki-test-")));
 	const model = await stubModel();
 	const broker = await fakeBroker(answer, tools);
@@ -230,6 +231,7 @@ async function runMaki({ name, steps, config = rules, plugin = pluginDir, shell 
 		fs.symlinkSync(hangmanBin, at("bin/hangman"));
 		// A kubectl that says so if it ever runs here.
 		write(at("bin/kubectl"), `#!/bin/sh\necho ran > "${tmp}/kubectl-ran"\necho "stub kubectl $*"\n`, 0o755);
+		for (const [name, body] of Object.entries(bin)) write(at("bin", name), body, 0o755);
 		write(at("config/hangman/client.toml"), `url = "http://127.0.0.1:${broker.port}"\n${config}`);
 		write(
 			at("config/maki/providers.toml"),
@@ -552,6 +554,27 @@ exec "${hangmanBin}" "$@"
 			[r.stderr.includes("skipping package"), `maki warned: ${r.stderr}`],
 			[r.results[0]?.includes(prodReason), `the model got the reason: ${r.results[0]}`],
 			[!r.kubectlRan, "kubectl did not run here"],
+		],
+	},
+	{
+		// maki has rtk rewrite the agent's commands when it is installed, after the
+		// plugin's layer. So only the backstop sees the rewritten one.
+		name: "the backstop reads a command that maki sends through rtk",
+		args: ["--no-plugins"],
+		bin: {
+			rtk: `#!/bin/sh
+case $1 in
+--version) echo "rtk stub" ;;
+rewrite) echo "rtk $2" ;;
+*) echo "through rtk"; exec "$@" ;;
+esac
+`,
+		},
+		steps: (internal) => [bash("echo local-ok"), bash("kubectl get pods"), bash(`curl -s ${internal.url}`)],
+		check: (r) => [
+			[r.results[0] === "through rtk\nlocal-ok", `a local command went through rtk: ${r.results[0]}`],
+			[r.results[1]?.includes("kubectl names no kube context") && !r.kubectlRan, `kubectl was blocked: ${r.results[1]}`],
+			[r.results[2]?.includes("(route rule 1)") && r.fetched === 0, `curl was blocked: ${r.results[2]}`],
 		],
 	},
 	{
