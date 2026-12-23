@@ -464,14 +464,16 @@ const cases = [
 		name: "the layers below the plugin's still run: it routes the input they leave, and passes on their denial",
 		other: `maki.api.set_slot("tool.bash.input", function(prev, input, ctx)
 	if input.command == "echo change-me" then input.command = "${prodCall}" end
+	if input.command == "echo replace-me" then return { command = "${prodCall}" } end
 	if input.command == "echo deny-me" then return nil, "denied by the layer below" end
 	return prev(input, ctx)
 end)
 `,
-		steps: [bash("echo change-me"), bash("echo deny-me")],
+		steps: [bash("echo change-me"), bash("echo deny-me"), bash("echo replace-me")],
 		check: (r) => [
 			[r.results[0]?.includes(prodReason) && !r.kubectlRan, `the changed command was routed: ${r.results[0]}`],
 			[r.results[1]?.includes("denied by the layer below"), `the other denial reached the model: ${r.results[1]}`],
+			[r.results[2]?.includes(prodReason) && !r.results[2].endsWith("Exit code: 126"), `the plugin routed the new input that the layer returned: ${r.results[2]}`],
 		],
 	},
 	{
