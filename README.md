@@ -592,6 +592,9 @@ The backstop works because maki runs every command, yours and the agent's, as
   bash. That is why the shell is installed, not named in the checkout. And
   other settings win over this one: a `BASH_ENV` already in your environment,
   and one in the `.maki/.env` of a project you told maki to trust.
+- bash ignores `BASH_ENV` in POSIX mode, so `POSIXLY_CORRECT` in maki's
+  environment, even empty, switches the backstop off. So does `POSIX_PEDANTIC`,
+  or a `SHELLOPTS` with `posix` or `privileged` in it.
 - It checks a bash that runs a command, not the ones that command starts, nor
   one that runs a script file.
 - Web fetches need the plugin.
