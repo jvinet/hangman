@@ -417,10 +417,7 @@ func heredoc(rd *syntax.Redirect) (*syntax.Word, string) {
 // newline. <<- drops each line's leading tabs. rd must have its word.
 func (w *walker) redirText(rd *syntax.Redirect) string {
 	if rd.Op == syntax.WordHdoc {
-		if s, ok := literalWord(rd.Word); ok {
-			return s
-		}
-		return w.slice(rd.Word)
+		return w.codeWord(rd.Word)
 	}
 	quoted := quotedDelimiter(rd.Word)
 	var sb strings.Builder

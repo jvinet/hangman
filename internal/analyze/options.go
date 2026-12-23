@@ -69,6 +69,9 @@ func isExpansion(a string) bool {
 // shellCluster returns the options in a cluster, and how many arguments after
 // it are the names that its -o and -O set, as in bash -euo pipefail.
 func shellCluster(base, cluster string) (flags string, names int) {
+	if i := strings.IndexAny(cluster, "$`"); i >= 0 {
+		cluster = cluster[:i] // the rest is built at run time: -e$OPTS
+	}
 	if !attachesOptionName[base] {
 		return cluster, strings.Count(cluster, "o") + strings.Count(cluster, "O")
 	}
@@ -105,26 +108,31 @@ func fileOrStdin(operands []string, unknown bool) scriptSource {
 type optSpec struct {
 	code    map[string]bool // the options whose value is code, without their dashes
 	valued  map[string]bool // the others that take a value
-	permute bool            // options may follow an operand, or --
+	permute bool            // options may follow an operand
 }
 
 // takesValue reports whether an option takes a value.
 func (o optSpec) takesValue(name string) bool { return o.code[name] || o.valued[name] }
 
 // read calls opt with each option and its value, until opt returns false or
-// the options end. It returns the arguments it didn't read.
-func (o optSpec) read(args []string, opt func(name, value string) bool) []string {
+// the options end. It returns the arguments it didn't read, and whether it
+// passed one built at run time, which may be an operand, or more options.
+func (o optSpec) read(args []string, opt func(name, value string) bool) (rest []string, unknown bool) {
 	for len(args) > 0 {
 		a := args[0]
-		if len(a) < 2 || a[0] != '-' || a == "--" {
-			if o.permute {
-				args = args[1:]
-				continue
+		switch {
+		case a == "--":
+			return args[1:], unknown
+		case isExpansion(a):
+			unknown = true
+			args = args[1:]
+			continue
+		case len(a) < 2 || a[0] != '-':
+			if !o.permute {
+				return args, unknown
 			}
-			if a == "--" {
-				return args[1:]
-			}
-			return args
+			args = args[1:]
+			continue
 		}
 		next := o.long
 		if a[1] != '-' {
@@ -135,7 +143,7 @@ func (o optSpec) read(args []string, opt func(name, value string) bool) []string
 			break
 		}
 	}
-	return args
+	return args, unknown
 }
 
 // long reads --NAME, --NAME=VALUE or --NAME VALUE.
@@ -151,7 +159,7 @@ func (o optSpec) long(a string, rest []string, opt func(name, value string) bool
 // value takes the rest of the cluster (-cCODE), or else the next argument
 // (-Ic CODE).
 func (o optSpec) cluster(a string, rest []string, opt func(name, value string) bool) ([]string, bool) {
-	for i := 1; i < len(a); i++ {
+	for i := 1; i < len(a) && !isExpansion(a[i:]); i++ {
 		name := a[i : i+1]
 		if !o.takesValue(name) {
 			if !opt(name, "") {
@@ -178,7 +186,6 @@ var (
 		code:   setOf("c"),
 		valued: setOf("m", "W", "X", "check-hash-based-pycs"),
 	}
-	// su passes the arguments after -- to the shell, which reads -c as su does.
 	suOpts = optSpec{
 		code: setOf("c", "command", "session-command"),
 		valued: setOf("g", "group", "G", "supp-group", "s", "shell",
@@ -194,24 +201,23 @@ var (
 	}
 )
 
-// codes returns the code in a program's options, and the arguments it didn't
-// read.
-func (o optSpec) codes(args []string) (code, rest []string) {
-	rest = o.read(args, func(name, value string) bool {
+// codes returns the code in a program's options, and what read does.
+func (o optSpec) codes(args []string) (code, rest []string, unknown bool) {
+	rest, unknown = o.read(args, func(name, value string) bool {
 		if o.code[name] {
 			code = append(code, value)
 		}
 		return true
 	})
-	return code, rest
+	return code, rest, unknown
 }
 
 // fishScript is shellScript for fish, which reads its options as getopt does.
 // It runs -C's code before a file or stdin. -c's code replaces those, but
 // they are read here all the same: at worst, that is a script too many.
 func fishScript(args []string) scriptSource {
-	code, operands := fishOpts.codes(args)
-	src := fileOrStdin(operands, false)
+	code, operands, unknown := fishOpts.codes(args)
+	src := fileOrStdin(operands, unknown)
 	src.code = code
 	return src
 }
@@ -220,7 +226,7 @@ func fishScript(args []string) scriptSource {
 // its options, and what follows is the script's own.
 func pythonScript(args []string) scriptSource {
 	var ran *scriptSource
-	operands := pythonOpts.read(args, func(name, value string) bool {
+	operands, unknown := pythonOpts.read(args, func(name, value string) bool {
 		switch name {
 		case "c":
 			ran = &scriptSource{code: []string{value}}
@@ -235,18 +241,24 @@ func pythonScript(args []string) scriptSource {
 	case len(operands) > 0 && operands[0] == "-":
 		return scriptSource{stdin: true}
 	}
-	return fileOrStdin(operands, false)
+	return fileOrStdin(operands, unknown)
 }
 
-// suCode returns the code that su runs in its target's shell.
+// suCode returns the code that su runs in its target's shell. su passes the
+// arguments after -- to the shell, which reads -c as su does.
 func suCode(args []string) []string {
-	code, _ := suOpts.codes(args)
+	var code []string
+	for len(args) > 0 {
+		var c []string
+		c, args, _ = suOpts.codes(args)
+		code = append(code, c...)
+	}
 	return code
 }
 
 // scriptCode returns the code that script runs in a terminal it records.
 func scriptCode(args []string) []string {
-	code, _ := scriptOpts.codes(args)
+	code, _, _ := scriptOpts.codes(args)
 	return code
 }
 

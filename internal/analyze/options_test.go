@@ -154,11 +154,23 @@ func TestShellScriptElsewhere(t *testing.T) {
 	}
 	// An argument built at run time may be options, or a file.
 	for _, a := range []string{"", "$A", "$(a)", "`a`"} {
-		if got := shellScript("bash", []string{a, "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
-			t.Errorf("bash %q -c CODE: read %+v", a, got)
+		for name, read := range map[string]func([]string) scriptSource{
+			"bash":    func(args []string) scriptSource { return shellScript("bash", args) },
+			"fish":    fishScript,
+			"python3": pythonScript,
+		} {
+			if got := read([]string{a, "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
+				t.Errorf("%s %q -c CODE: read %+v", name, a, got)
+			}
+			if got := read([]string{a}); got.stdin || got.file != "" {
+				t.Errorf("%s %q: read %+v", name, a, got)
+			}
 		}
-		if got := shellScript("bash", []string{a}); got.stdin || got.file != "" {
-			t.Errorf("bash %q: read %+v", a, got)
+	}
+	// So may the end of a cluster. Its letters are no options.
+	for _, shell := range []string{"bash", "fish"} {
+		if got := shellScript(shell, []string{"-i$Od", "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
+			t.Errorf("%s -i$Od -c CODE: read %+v", shell, got)
 		}
 	}
 }
@@ -322,6 +334,7 @@ func TestCodeWithExpansions(t *testing.T) {
 		`su - deploy -c "kubectl --context prod get pods -n $(cat ns)"`,
 		`eval "kubectl --context prod get pods -n ${NS:-web}"`,
 		`assume dev --exec "kubectl --context prod get pods -n $NS"`,
+		`bash <<< "kubectl --context prod get pods -n $NS"`,
 	} {
 		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
 			if !slices.Equal(a.Contexts, []string{"prod"}) || !slices.Contains(a.Calls, "kubectl") {

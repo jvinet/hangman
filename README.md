@@ -233,8 +233,8 @@ blocked = ["kubectl get pods"]
   `AWS_PROFILE`, `assume`) and the hosts given to curl, wget and other HTTP
   clients, through wrappers (`sudo`, `xargs`, `rtk`), `eval`, `assume --exec`,
   the code a shell, `su` or python gets from `-c`, in a cluster of options too
-  (`bash -lc`), and heredocs fed to one. It reads what `find -exec`, `trap` and
-  `script -c` run, too. Shell code may have expansions in it
+  (`bash -lc`), and heredocs and here-strings fed to one. It reads what
+  `find -exec`, `trap` and `script -c` run, too. Shell code may have expansions in it
   (`bash -c "... $NS"`): a target built at run time isn't read, and the rest is.
   A URL in a commit message or an `echo` is not a host.
 - Each target is checked against the rules in order, and the first match
