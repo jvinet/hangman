@@ -4,7 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jvinet/hangman/internal/protocol"
@@ -49,8 +48,8 @@ func TestRoutingSkipsHangman(t *testing.T) {
 }
 
 // TestRoutingWaits pins what counts as waiting for the operator: a call of
-// hangman run or hangman wait, however it is written, and not a command that
-// only mentions one. A harness gives such a command a longer timeout, so a
+// hangman run or hangman wait, wherever routing reads a call, and not a
+// command that only mentions one. A harness gives such a command a longer timeout, so a
 // miss cuts the wait short, and a mention would lose the timeout it was given.
 func TestRoutingWaits(t *testing.T) {
 	for script, want := range map[string]bool{
@@ -61,6 +60,7 @@ func TestRoutingWaits(t *testing.T) {
 		`~/.local/bin/hangman run -d x -- ls | jq .`:             true,
 		`cd /tmp && HANGMAN_SESSION=x timeout 60 hangman run ls`: true,
 		`bash -c 'hangman run -d x -- ls'`:                       true,
+		`bash -lc 'hangman run -d x -- ls'`:                      true,
 		`out=$(hangman wait 0198)`:                               true,
 		"hangman run -d x --bash - <<'EOF'\nls\nEOF":             true,
 		`echo 'docs: hangman run' > note; sleep 12`:              false,
@@ -212,46 +212,6 @@ EOF`})
 	}
 	if !slices.Contains(programs(a), "kubectl") || !slices.Contains(programs(a), "curl") {
 		t.Fatalf("invocations = %v", programs(a))
-	}
-}
-
-func TestReadsStdin(t *testing.T) {
-	shells := map[string]bool{
-		"":                 true,
-		"-e":               true,
-		"-s foo":           true,
-		"-xs":              true,
-		"- ":               true,
-		"--":               true,
-		"-o pipefail":      true,
-		"--norc":           true,
-		"script.sh":        false,
-		"-c x":             false,
-		"-ec x":            false,
-		"-- script.sh":     false,
-		"-o pipefail x.sh": false,
-	}
-	for args, want := range shells {
-		if got := shellReadsStdin(strings.Fields(args)); got != want {
-			t.Errorf("bash %s: reads stdin %v, want %v", args, got, want)
-		}
-	}
-	pythons := map[string]bool{
-		"":             true,
-		"-":            true,
-		"-u":           true,
-		"-W ignore":    true,
-		"-Wignore":     true,
-		"-u -":         true,
-		"x.py":         false,
-		"-c x":         false,
-		"-m json.tool": false,
-		"-Ic x":        false,
-	}
-	for args, want := range pythons {
-		if got := pythonReadsStdin(strings.Fields(args)); got != want {
-			t.Errorf("python %s: reads stdin %v, want %v", args, got, want)
-		}
 	}
 }
 

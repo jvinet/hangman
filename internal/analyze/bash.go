@@ -227,18 +227,34 @@ func (w *walker) semantics(base string, args []string, allLit bool, line int) {
 	}
 }
 
-// interpreter follows `sh -c CODE` and `python -c CODE`, and flags a run of
-// a script the request downloaded.
+// interpreter follows the code that a shell, su or python is given as an
+// argument (bash -lc CODE), and flags a run of a script the request downloaded.
 func (w *walker) interpreter(base string, args []string, line int) {
-	if code, ok := optionValue(args, "-c"); ok {
-		switch {
-		case isPython(base):
-			*w.pySnippets = append(*w.pySnippets, pySnippet{code: code, line: line})
-		case isShell(base) || base == "su":
+	switch {
+	case isShell(base):
+		src := shellScript(base, args)
+		for _, code := range src.code {
 			w.nested(code, line)
 		}
+		w.interpreterFile(base, src.file, line)
+	case isPython(base):
+		src := pythonScript(args)
+		for _, code := range src.code {
+			*w.pySnippets = append(*w.pySnippets, pySnippet{code: code, line: line})
+		}
+		w.interpreterFile(base, src.file, line)
+	case base == "su":
+		for _, code := range suCode(args) {
+			w.nested(code, line)
+		}
+	default:
+		for _, a := range args {
+			if !strings.HasPrefix(a, "-") {
+				w.interpreterFile(base, a, line)
+				return
+			}
+		}
 	}
-	w.interpreterFile(base, args, line)
 }
 
 func (w *walker) namedTargets(base string, args []string) {
@@ -324,9 +340,9 @@ func (w *walker) stdinScript(st *syntax.Stmt) {
 	}
 	line := w.line(st.Pos())
 	switch {
-	case isShell(name) && shellReadsStdin(args):
+	case isShell(name) && shellScript(name, args).stdin:
 		w.nested(body, line)
-	case isPython(name) && pythonReadsStdin(args):
+	case isPython(name) && pythonScript(args).stdin:
 		*w.pySnippets = append(*w.pySnippets, pySnippet{code: body, line: line, stdin: true})
 	}
 }
@@ -604,15 +620,9 @@ func (w *walker) ranDownload(name string, line int) {
 	}
 }
 
-func (w *walker) interpreterFile(base string, args []string, line int) {
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		if w.downloaded[path.Clean(a)] {
-			w.a.addFlag(FlagDownloadExec, fmt.Sprintf("runs %s, which it downloaded, with %s", a, base), line)
-		}
-		return
+func (w *walker) interpreterFile(base, file string, line int) {
+	if file != "" && w.downloaded[path.Clean(file)] {
+		w.a.addFlag(FlagDownloadExec, fmt.Sprintf("runs %s, which it downloaded, with %s", file, base), line)
 	}
 }
 

@@ -1,0 +1,232 @@
+package analyze
+
+import "strings"
+
+// scriptSource is where a shell or python reads the script it runs: the code
+// an option gives it, stdin, or a file, named when it is known.
+type scriptSource struct {
+	file  string
+	code  []string
+	stdin bool
+}
+
+// shellLongOpts are the options that shells spell as words, and whether the
+// next argument is their value. bash takes its own with one dash too, and then
+// they are no cluster: -rcfile FILE holds no -c.
+var shellLongOpts = map[string]bool{
+	"rcfile": true, "init-file": true, "emulate": true, // zsh's --emulate
+	"debugger": false, "dump-po-strings": false, "dump-strings": false, "login": false,
+	"noediting": false, "noprofile": false, "norc": false, "posix": false,
+	"restricted": false, "verbose": false, "version": false,
+}
+
+// attachesOptionName are the shells where the rest of a cluster is -o's value,
+// as in -oerrexit. In bash, dash and busybox's sh, -o always takes the next
+// argument, and the cluster goes on: -oc errexit CODE.
+var attachesOptionName = setOf("zsh", "ksh", "mksh")
+
+// shellScript reads a shell's arguments the way the shell does. -c may sit
+// anywhere in a cluster of options (bash -lc CODE), and with other options
+// after it: the code is the first argument that is none.
+func shellScript(base string, args []string) scriptSource {
+	if base == "fish" {
+		return fishScript(args)
+	}
+	var c, s, unknown bool
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		takesValue, long := shellLongOpts[strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")]
+		switch {
+		case a == "" && !c:
+			// Built at run time: a file, or more options, as in bash $OPTS -c CODE.
+			unknown = true
+		case a == "" || !strings.ContainsAny(a[:1], "-+"):
+			return shellOperand(args[i:], c, s, unknown)
+		case a == "-" || a == "--":
+			return shellOperand(args[i+1:], c, s, unknown)
+		case strings.HasPrefix(a, "--") || a[0] == '-' && long:
+			if takesValue {
+				i++
+			}
+		default:
+			flags, names := shellCluster(base, a)
+			c = c || strings.Contains(flags, "c")
+			s = s || strings.Contains(flags, "s")
+			i += names
+		}
+		i++
+	}
+	return shellOperand(nil, c, s, unknown)
+}
+
+// shellCluster returns the options in a cluster, and how many arguments after
+// it are the names that its -o and -O set, as in bash -euo pipefail.
+func shellCluster(base, cluster string) (flags string, names int) {
+	if !attachesOptionName[base] {
+		return cluster, strings.Count(cluster, "o") + strings.Count(cluster, "O")
+	}
+	flags, name, ok := strings.Cut(cluster, "o")
+	if ok && name == "" {
+		names = 1
+	}
+	return flags, names
+}
+
+// shellOperand says what a shell runs once its options end: with -c, the
+// first operand. Without, and without -s, that is a script file, and stdin
+// when there is none.
+func shellOperand(operands []string, c, s, unknown bool) scriptSource {
+	switch {
+	case c && len(operands) > 0:
+		return scriptSource{code: operands[:1]}
+	case c:
+		return scriptSource{}
+	case s:
+		return scriptSource{stdin: true}
+	}
+	return fileOrStdin(operands, unknown)
+}
+
+func fileOrStdin(operands []string, unknown bool) scriptSource {
+	if len(operands) > 0 {
+		return scriptSource{file: operands[0]}
+	}
+	return scriptSource{stdin: !unknown}
+}
+
+// optSpec is how a program that uses getopt reads its options.
+type optSpec struct {
+	code    map[string]bool // the options whose value is code, without their dashes
+	valued  map[string]bool // the others that take a value
+	permute bool            // options may follow an operand, or --
+}
+
+// takesValue reports whether an option takes a value.
+func (o optSpec) takesValue(name string) bool { return o.code[name] || o.valued[name] }
+
+// read calls opt with each option and its value, until opt returns false or
+// the options end. It returns the arguments it didn't read.
+func (o optSpec) read(args []string, opt func(name, value string) bool) []string {
+	for len(args) > 0 {
+		a := args[0]
+		if len(a) < 2 || a[0] != '-' || a == "--" {
+			if o.permute {
+				args = args[1:]
+				continue
+			}
+			if a == "--" {
+				return args[1:]
+			}
+			return args
+		}
+		next := o.long
+		if a[1] != '-' {
+			next = o.cluster
+		}
+		var more bool
+		if args, more = next(a, args[1:], opt); !more {
+			break
+		}
+	}
+	return args
+}
+
+// long reads --NAME, --NAME=VALUE or --NAME VALUE.
+func (o optSpec) long(a string, rest []string, opt func(name, value string) bool) ([]string, bool) {
+	name, value, given := strings.Cut(a[2:], "=")
+	if !given && o.takesValue(name) && len(rest) > 0 {
+		value, rest = rest[0], rest[1:]
+	}
+	return rest, opt(name, value)
+}
+
+// cluster reads short options written as one argument. The first that takes a
+// value takes the rest of the cluster (-cCODE), or else the next argument
+// (-Ic CODE).
+func (o optSpec) cluster(a string, rest []string, opt func(name, value string) bool) ([]string, bool) {
+	for i := 1; i < len(a); i++ {
+		name := a[i : i+1]
+		if !o.takesValue(name) {
+			if !opt(name, "") {
+				return rest, false
+			}
+			continue
+		}
+		value := a[i+1:]
+		if value == "" && len(rest) > 0 {
+			value, rest = rest[0], rest[1:]
+		}
+		return rest, opt(name, value)
+	}
+	return rest, true
+}
+
+var (
+	fishOpts = optSpec{
+		code: setOf("c", "command", "C", "init-command"),
+		valued: setOf("d", "debug", "o", "debug-output", "D", "debug-stack-frames",
+			"f", "features", "p", "profile", "profile-startup"),
+	}
+	pythonOpts = optSpec{
+		code:   setOf("c"),
+		valued: setOf("m", "W", "X", "check-hash-based-pycs"),
+	}
+	// su passes the arguments after -- to the shell, which reads -c as su does.
+	suOpts = optSpec{
+		code: setOf("c", "command", "session-command"),
+		valued: setOf("g", "group", "G", "supp-group", "s", "shell",
+			"w", "whitelist-environment"),
+		permute: true,
+	}
+)
+
+// codes returns the code in a program's options, and the arguments it didn't
+// read.
+func (o optSpec) codes(args []string) (code, rest []string) {
+	rest = o.read(args, func(name, value string) bool {
+		if o.code[name] {
+			code = append(code, value)
+		}
+		return true
+	})
+	return code, rest
+}
+
+// fishScript is shellScript for fish, which reads its options as getopt does.
+// It runs -C's code before a file or stdin. -c's code replaces those, but
+// they are read here all the same: at worst, that is a script too many.
+func fishScript(args []string) scriptSource {
+	code, operands := fishOpts.codes(args)
+	src := fileOrStdin(operands, false)
+	src.code = code
+	return src
+}
+
+// pythonScript reads python's arguments the way python does: -c and -m end
+// its options, and what follows is the script's own.
+func pythonScript(args []string) scriptSource {
+	var ran *scriptSource
+	operands := pythonOpts.read(args, func(name, value string) bool {
+		switch name {
+		case "c":
+			ran = &scriptSource{code: []string{value}}
+		case "m":
+			ran = &scriptSource{}
+		}
+		return ran == nil
+	})
+	switch {
+	case ran != nil:
+		return *ran
+	case len(operands) > 0 && operands[0] == "-":
+		return scriptSource{stdin: true}
+	}
+	return fileOrStdin(operands, false)
+}
+
+// suCode returns the code that su runs in its target's shell.
+func suCode(args []string) []string {
+	code, _ := suOpts.codes(args)
+	return code
+}

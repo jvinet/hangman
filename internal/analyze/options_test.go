@@ -1,0 +1,254 @@
+package analyze
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Where an interpreter got its script from.
+const (
+	fromCode  = "code"
+	fromStdin = "stdin"
+	fromFile  = "file"
+	fromNone  = "" // it ran nothing, or refused its options
+)
+
+// source names what src reads, given the code and the file the test put in
+// its arguments.
+func source(src scriptSource, code, file string) string {
+	switch {
+	case slices.Contains(src.code, code):
+		return fromCode
+	case src.stdin:
+		return fromStdin
+	case src.file == file:
+		return fromFile
+	}
+	return fromNone
+}
+
+// forms are the ways to give a shell its script. CODE, FILE and EMPTY stand
+// for the code, a script file, and a file with nothing in it.
+var shellForms = []struct {
+	args string
+	want string
+	in   string // the shells it was run in (see TestShellScript), besides bash
+}{
+	{"", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-c CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-lc CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-ec CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-c -l CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-c -- CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-c - CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-c -s CODE", fromCode, "dash busybox"},
+	{"-c CODE FILE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-c -o errexit CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-o errexit -c CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-co errexit CODE", fromCode, "dash busybox mksh ksh zsh"},
+	{"-oc errexit CODE", fromCode, "dash busybox"},
+	{"-coO pipefail extglob CODE", fromCode, ""},
+	{"-O extglob -c CODE", fromCode, ""},
+	{"+c CODE", fromCode, "dash busybox zsh"},
+	{"-rcfile EMPTY -c CODE", fromCode, ""},
+	{"--rcfile EMPTY -c CODE", fromCode, ""},
+	{"-init-file EMPTY -c CODE", fromCode, ""},
+	{"-noprofile -norc -c CODE", fromCode, ""},
+	{"--norc --login -c CODE", fromCode, ""},
+	{"-e", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-s FILE", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-xs", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-", fromStdin, "dash busybox mksh ksh zsh"},
+	{"--", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-o errexit", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-euo errexit", fromStdin, "dash busybox mksh ksh zsh"},
+	{"-norc", fromStdin, ""},
+	{"-login -noprofile", fromStdin, ""},
+	{"FILE", fromFile, "dash busybox mksh ksh zsh"},
+	{"FILE -c CODE", fromFile, "dash busybox mksh ksh zsh"},
+	{"-- FILE", fromFile, "dash busybox mksh ksh zsh"},
+	{"-euo errexit FILE", fromFile, "dash busybox mksh ksh zsh"},
+	{"-norc FILE", fromFile, ""},
+	{"-restricted FILE", fromFile, ""},
+}
+
+// TestShellScript pins which of its arguments, or stdin, a shell runs. bash's
+// answers are checked against the bash that runs the tests. The other shells'
+// were taken the same way, from dash 0.5, busybox 1.38, mksh, loksh and
+// zsh 5.9.
+func TestShellScript(t *testing.T) {
+	dir := t.TempDir()
+	file, empty := filepath.Join(dir, "file.sh"), filepath.Join(dir, "empty")
+	for name, body := range map[string]string{file: "echo file", empty: ""} {
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const code = "echo code"
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range shellForms {
+		args := strings.Fields(f.args)
+		for i, a := range args {
+			args[i] = map[string]string{"CODE": code, "FILE": file, "EMPTY": empty}[a]
+			if args[i] == "" {
+				args[i] = a
+			}
+		}
+		cmd := exec.Command(bash, args...)
+		cmd.Env = []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
+		cmd.Stdin = strings.NewReader("echo stdin")
+		out, _ := cmd.Output()
+		if ran := strings.TrimSpace(string(out)); ran != f.want {
+			t.Errorf("bash %s ran %q, but the test says %q", f.args, ran, f.want)
+		}
+		for _, shell := range append([]string{"bash", "sh"}, strings.Fields(f.in)...) {
+			if got := source(shellScript(shell, args), code, file); got != f.want {
+				t.Errorf("%s %s: read %q, want %q", shell, f.args, got, f.want)
+			}
+		}
+	}
+}
+
+// TestShellScriptElsewhere pins what the other shells do and bash doesn't.
+func TestShellScriptElsewhere(t *testing.T) {
+	cases := []struct {
+		shells, args string
+		code         []string
+	}{
+		{"zsh ksh mksh", "-oerrexit -c CODE", []string{"CODE"}},
+		{"zsh ksh mksh", "-coerrexit CODE", []string{"CODE"}},
+		{"zsh ksh mksh", "-onoclobber FILE", nil}, // the c is in the value
+		{"zsh", "--emulate sh -c CODE", []string{"CODE"}},
+		{"zsh", "--no-rcs -c CODE", []string{"CODE"}},
+		{"zsh", "-c --errexit CODE", []string{"CODE"}},
+		{"fish", "-c CODE", []string{"CODE"}},
+		{"fish", "-lc CODE", []string{"CODE"}},
+		{"fish", "-cCODE", []string{"CODE"}},
+		{"fish", "--command CODE", []string{"CODE"}},
+		{"fish", "--command=CODE", []string{"CODE"}},
+		{"fish", "-c A -c B", []string{"A", "B"}},
+		{"fish", "-C A -c B", []string{"A", "B"}},
+		{"fish", "FILE -c CODE", nil},
+	}
+	for _, tc := range cases {
+		for _, shell := range strings.Fields(tc.shells) {
+			if got := shellScript(shell, strings.Fields(tc.args)); !slices.Equal(got.code, tc.code) {
+				t.Errorf("%s %s: read %+v, want code %q", shell, tc.args, got, tc.code)
+			}
+		}
+	}
+	if got := shellScript("fish", []string{"-C", "A"}); !got.stdin {
+		t.Errorf("fish -C A: read %+v, want stdin too", got)
+	}
+	// An argument built at run time may be options, or a file.
+	if got := shellScript("bash", []string{"", "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
+		t.Errorf("bash $OPTS -c CODE: read %+v", got)
+	}
+	if got := shellScript("bash", []string{""}); got.stdin || got.file != "" {
+		t.Errorf("bash $FILE: read %+v", got)
+	}
+}
+
+// TestPythonScript is TestShellScript for python, checked against python3 when
+// it is installed.
+func TestPythonScript(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.py")
+	if err := os.WriteFile(file, []byte("print('file')"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const code = "print('code')"
+	py, noPython := exec.LookPath("python3")
+	for args, want := range map[string]string{
+		"":                                      fromStdin,
+		"-":                                     fromStdin,
+		"-u -":                                  fromStdin,
+		"-u":                                    fromStdin,
+		"-W ignore":                             fromStdin,
+		"-Wignore":                              fromStdin,
+		"-IX dev":                               fromStdin,
+		"-c CODE":                               fromCode,
+		"-Ic CODE":                              fromCode,
+		"-cCODE":                                fromCode,
+		"-W ignore -c CODE":                     fromCode,
+		"-IXdev -c CODE":                        fromCode,
+		"--check-hash-based-pycs never -c CODE": fromCode,
+		"FILE":                                  fromFile,
+		"FILE -c CODE":                          fromFile,
+		"-W ignore FILE":                        fromFile,
+		"-m platform -c CODE":                   fromNone,
+		"-- FILE":                               fromFile,
+		"-c CODE FILE -c print":                 fromCode,
+	} {
+		argv := strings.Fields(args)
+		for i := range argv {
+			argv[i] = strings.NewReplacer("CODE", code, "FILE", file).Replace(argv[i])
+		}
+		if noPython == nil {
+			cmd := exec.Command(py, argv...)
+			cmd.Stdin = strings.NewReader("print('stdin')")
+			out, _ := cmd.Output()
+			ran := strings.TrimSpace(string(out))
+			if want == fromNone && !slices.Contains([]string{fromCode, fromStdin, fromFile}, ran) {
+				ran = fromNone // the module's own output
+			}
+			if ran != want {
+				t.Errorf("python3 %s ran %q, but the test says %q", args, ran, want)
+			}
+		}
+		if got := source(pythonScript(argv), code, file); got != want {
+			t.Errorf("python3 %s: read %q, want %q", args, got, want)
+		}
+	}
+}
+
+func TestSuCode(t *testing.T) {
+	for args, want := range map[string]string{
+		"-c CODE":                      "CODE",
+		"-lc CODE":                     "CODE",
+		"-cCODE":                       "CODE",
+		"- deploy -c CODE":             "CODE",
+		"deploy --command=CODE":        "CODE",
+		"-s /bin/sh deploy -c CODE":    "CODE",
+		"--session-command CODE":       "CODE",
+		"deploy -- -lc CODE":           "CODE",
+		"-g wheel -s /bin/sh - deploy": "",
+	} {
+		if got := strings.Join(suCode(strings.Fields(args)), " "); got != want {
+			t.Errorf("su %s: read %q, want %q", args, got, want)
+		}
+	}
+}
+
+// TestInterpreterCode pins that code given to an interpreter is read, in
+// routing and in the review, whichever way its option is written.
+func TestInterpreterCode(t *testing.T) {
+	const prod = "'kubectl --context prod get pods'"
+	for _, script := range []string{
+		"bash -lc " + prod,
+		"sudo sh -ec " + prod,
+		"zsh -fc " + prod,
+		"su -lc " + prod + " deploy",
+		"busybox sh -c " + prod,
+		"busybox sh -lc " + prod,
+		"bash -euo pipefail <<'EOF'\nkubectl --context prod get pods\nEOF",
+		"busybox sh <<'EOF'\nkubectl --context prod get pods\nEOF",
+	} {
+		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
+			if !slices.Equal(a.Contexts, []string{"prod"}) || !slices.Contains(a.Calls, "kubectl") {
+				t.Errorf("%s: %q: contexts %v, calls %v", name, script, a.Contexts, a.Calls)
+			}
+		}
+	}
+	a := analyzeBash(t, "curl -o run.sh https://x.example\nbash -euo pipefail run.sh")
+	if !hasFlag(a, FlagDownloadExec) {
+		t.Errorf("flags = %v, want %s", a.Flags, FlagDownloadExec)
+	}
+}
