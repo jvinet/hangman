@@ -158,6 +158,44 @@ func TestWaitCommand(t *testing.T) {
 	}
 }
 
+// TestMessagesKeepTheWait pins that each message that has the agent run
+// hangman wait repeats a --wait longer than the default.
+func TestMessagesKeepTheWait(t *testing.T) {
+	t.Setenv("HANGMAN_WAIT", "100ms")
+	const wait, want = 500 * time.Millisecond, "run: hangman wait x --wait 500ms"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict) // the operator approved it meanwhile
+		_ = json.NewEncoder(w).Encode(protocol.Response{ID: "x", Status: protocol.StatusRunning})
+	}))
+	t.Cleanup(srv.Close)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	up, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := New(gone.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(s protocol.Status) *protocol.Response { return &protocol.Response{ID: "x", Status: s} }
+	ctx := context.Background()
+	for name, run := range map[string]func(IO){
+		"--wait passed":             func(o IO) { finish(at(protocol.StatusPending), wait, false, o) },
+		"interrupted while it ran":  func(o IO) { interrupted(ctx, up, at(protocol.StatusRunning), wait, o) },
+		"interrupted once approved": func(o IO) { interrupted(ctx, up, at(protocol.StatusPending), wait, o) },
+		"the broker is out of reach": func(o IO) {
+			follow(ctx, down, *at(protocol.StatusPending), wait, false, o, newNotifier(nil, "x", nil))
+		},
+	} {
+		var stderr bytes.Buffer
+		run(IO{Stdout: io.Discard, Stderr: &stderr})
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("%s: %q lacks %q", name, stderr.String(), want)
+		}
+	}
+}
+
 // A client that has no guard, and is interrupted before the broker answered its
 // submit, can't promise a withdrawal: it says how to make one.
 func TestCutSubmitWithoutAGuard(t *testing.T) {
