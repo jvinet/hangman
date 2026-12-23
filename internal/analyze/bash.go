@@ -27,7 +27,8 @@ type walker struct {
 	seenPipes  map[*syntax.BinaryCmd]bool
 	pySnippets *[]pySnippet
 	src        string
-	depth      int
+	depth      int // how many strings of code this one is inside
+	inners     int // how many commands ran this one: see inner
 	fixedLine  int
 	routing    bool // see Analyzer.Routing
 }
@@ -51,7 +52,7 @@ func (z *Analyzer) newWalker(a *Analysis) *walker {
 func (w *walker) child(src string, line int) *walker {
 	c := *w
 	c.src = src
-	c.depth = w.depth + 1
+	c.depth, c.inners = w.depth+1, 0
 	c.fixedLine = line
 	c.seenPipes = map[*syntax.BinaryCmd]bool{}
 	return &c
@@ -93,6 +94,17 @@ func (w *walker) nested(src string, line int) {
 		return
 	}
 	_ = w.script(src, line) //nolint:errcheck // a string that does not parse runs nothing useful
+}
+
+// inner analyzes a command that another one runs, or may run, from its
+// arguments.
+func (w *walker) inner(words, code []string, line int) {
+	if w.inners >= maxNesting {
+		return
+	}
+	w.inners++
+	w.command(words, nil, code, line)
+	w.inners--
 }
 
 func (w *walker) dropFunctions() {
@@ -270,7 +282,7 @@ func (w *walker) findExec(args, code []string, line int) {
 			i++
 		}
 		if start < i {
-			w.command(args[start:i], nil, code[start:i], line)
+			w.inner(args[start:i], code[start:i], line)
 		}
 	}
 }

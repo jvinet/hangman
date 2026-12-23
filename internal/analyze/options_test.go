@@ -356,3 +356,25 @@ func TestCodeWithExpansions(t *testing.T) {
 		}
 	}
 }
+
+// TestNestingIsBounded pins that commands which run commands are followed only
+// so deep. Each level reads all the arguments below it, so without a bound a
+// request of 100 KB took the broker seconds.
+func TestNestingIsBounded(t *testing.T) {
+	for level, last := range map[string]string{
+		"find . -exec ": "kubectl get pods",
+	} {
+		if a := analyzeBash(t, strings.Repeat(level, maxNesting-1)+last); !slices.Contains(a.Calls, "kubectl") {
+			t.Errorf("%d times %q: calls %v lack kubectl", maxNesting-1, level, a.Calls)
+		}
+		a := routeBash(t, strings.Repeat(level, 100)+last)
+		if n := len(a.Invocations); n > 2*maxNesting+1 {
+			t.Errorf("100 times %q: followed %d commands", level, n)
+		}
+	}
+	// Side by side, they are at one level.
+	flat := strings.Repeat("find . -exec true \\;\n", 2*maxNesting) + `find . -exec kubectl get pods \;`
+	if a := analyzeBash(t, flat); !slices.Contains(a.Calls, "kubectl") {
+		t.Errorf("calls %v lack kubectl", a.Calls)
+	}
+}

@@ -35,8 +35,10 @@ const (
 // LongLine is the length, in characters, past which a line is flagged.
 const LongLine = 200
 
-// maxNesting bounds how deep `bash -c`, `eval` and `assume --exec` strings
-// are parsed.
+// maxNesting bounds how deep shell code inside shell code is parsed (bash -c,
+// eval, su -c, trap, script -c), and, in one piece of code, how many commands
+// that run commands are followed (find -exec find -exec). It keeps the analysis
+// linear in the size of the request, which an agent writes.
 const maxNesting = 4
 
 // Flag is one construct the operator should look at.

@@ -73,6 +73,7 @@ does.
 | `bash <<'EOF'` ran a script the analyzer never parsed                                                                                                        | A heredoc or here-string a shell or python reads as its script is parsed, in the review too                                |
 | A heredoc reached the analyzer unquoted like a word: in `python3 - <<'EOF'`, a `\n` arrived as `n`                                                           | Read as bash gives it: as is after a quoted delimiter, else `\\`, `\$`, `` \` `` and newline unquote; `<<-` drops tabs     |
 | `bash -lc '...'` and `bash -euo pipefail <<'EOF'` ran unrouted: only an argument that was `-c`, or `-o`, counted, never one letter of a cluster              | Each interpreter's options are read as it reads them, checked against the real ones: `-rcfile` is one option in bash, and `-oc errexit CODE` runs in bash and dash, not in zsh (`internal/analyze/options.go`) |
+| `find -exec find -exec ...`, 110 KB of it, took the analysis 3.5 s, and four times that at twice the size: each level reads every argument below it           | Commands that run commands are followed four levels deep, like nested strings |
 
 The Pi extension's choices answer what Pi 1.5.2 does:
 
