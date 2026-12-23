@@ -61,6 +61,10 @@ var shellForms = []struct {
 	{"--rcfile EMPTY -c CODE", fromCode, ""},
 	{"-init-file EMPTY -c CODE", fromCode, ""},
 	{"-noprofile -norc -c CODE", fromCode, ""},
+	{"-login -c CODE", fromCode, ""},
+	{"-noediting -c CODE", fromCode, ""},
+	{"-posix -c CODE", fromCode, ""},
+	{"-verbose -c CODE", fromCode, ""},
 	{"--norc --login -c CODE", fromCode, ""},
 	{"-e", fromStdin, "dash busybox mksh ksh zsh"},
 	{"-s FILE", fromStdin, "dash busybox mksh ksh zsh"},
@@ -148,6 +152,17 @@ func TestShellScriptElsewhere(t *testing.T) {
 				t.Errorf("%s %s: read %+v, want code %q", shell, tc.args, got, tc.code)
 			}
 		}
+	}
+	// The value of each of these is no code, and no file.
+	for _, opt := range strings.Fields("-d --debug -o --debug-output -D --debug-stack-frames " +
+		"-f --features -p --profile --profile-startup") {
+		if got := shellScript("fish", []string{opt, "V", "-c", "CODE"}); !slices.Equal(got.code, []string{"CODE"}) {
+			t.Errorf("fish %s V -c CODE: read %+v", opt, got)
+		}
+	}
+	got := shellScript("fish", []string{"--init-command", "A", "-c", "B"})
+	if !slices.Equal(got.code, []string{"A", "B"}) {
+		t.Errorf("fish --init-command A -c B: read %+v", got)
 	}
 	if got := shellScript("fish", []string{"-C", "A"}); !got.stdin {
 		t.Errorf("fish -C A: read %+v, want stdin too", got)
@@ -278,6 +293,7 @@ func TestCommandsRunByOthers(t *testing.T) {
 		`find . -type f -exec grep -l + {} + -ok kubectl apply {} \;`: {"find", "grep", "kubectl"},
 		// find's + ends a command only after {}.
 		`find . -exec sudo -u + kubectl apply -f {} \;`:                {"find", "sudo", "kubectl"},
+		`find . -okdir kubectl apply {} \;`:                            {"find", "kubectl"},
 		`script -q /dev/null -- kubectl get pods`:                      {"script", "kubectl"},
 		`script -q -- 'kubectl get pods | head' -1`:                    {"script", "kubectl", "head"},
 		`script -O -- kubectl`:                                         {"script"}, // -O's value is --
@@ -364,7 +380,8 @@ func TestCodeWithExpansions(t *testing.T) {
 		!slices.Contains(programs(a), "kubectl") {
 		t.Errorf("contexts %v, invocations %v", a.Contexts, programs(a))
 	}
-	// Python with an expansion in it isn't python, so it is still not read.
+	// Python code with an expansion in it isn't read: what python gets isn't
+	// known, and what is written out may not be python.
 	if py, err := exec.LookPath("python3"); err == nil {
 		z := &Analyzer{Python: []string{py}}
 		a := z.Analyze(context.Background(), &protocol.Request{Kind: protocol.KindBash, Script: `python3 -c "print($X)"`})
