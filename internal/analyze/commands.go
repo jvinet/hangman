@@ -40,17 +40,27 @@ var wrappers = map[string]wrapper{
 	"strace": {valueOpts: setOf("-o", "-e", "-p", "-s", "-u")},
 	// busybox APPLET ARG... runs the applet: busybox sh -c CODE.
 	"busybox": {},
-	// rtk PROGRAM ARG... runs the program and shortens its output. maki sends
-	// the agent's commands through it when it is installed.
-	"rtk": {},
 }
 
 // findExecs are find's actions that run a command.
 var findExecs = setOf("-exec", "-execdir", "-ok", "-okdir")
 
+// Two programs that run a command as wrappers do, but may read it as shell code.
+const (
+	rtkProgram    = "rtk"    // see rtkCommand
+	scriptProgram = "script" // see scriptCommand
+)
+
 // innerCommand returns the index in args of the command a wrapper runs, or
 // -1 when base is not a wrapper or runs nothing (command -v, a bare xargs).
 func innerCommand(base string, args []string) int {
+	switch base {
+	case rtkProgram:
+		at, _ := rtkCommand(args)
+		return at
+	case scriptProgram:
+		return scriptCommand(args)
+	}
 	spec, ok := wrappers[base]
 	if !ok {
 		return -1

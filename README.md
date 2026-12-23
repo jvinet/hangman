@@ -234,7 +234,7 @@ blocked = ["kubectl get pods"]
   clients, through wrappers (`sudo`, `xargs`, `rtk`), `eval`, `assume --exec`,
   the code a shell, `su` or python gets from `-c`, in a cluster of options too
   (`bash -lc`), and heredocs and here-strings fed to one. It reads what
-  `find -exec`, `trap` and `script -c` run, too, and code for a shell among a
+  `find -exec`, `trap` and `script` run, too, and code for a shell among a
   script's arguments (`bash ./with-env.sh bash -c "..."`). Shell code may have
   expansions in it (`bash -c "... $NS"`): a target built at run time isn't read,
   and the rest is.

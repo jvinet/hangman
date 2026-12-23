@@ -266,9 +266,58 @@ func scriptCode(args []string) []string {
 	return code
 }
 
+// scriptCommand returns the index in args of the command that script runs
+// instead, script FILE -- CMD ARG..., or -1 when there is none.
+func scriptCommand(args []string) int {
+	_, rest, _ := scriptOpts.codes(args)
+	if len(rest) == 0 {
+		return -1
+	}
+	return len(args) - len(rest)
+}
+
+// rtkRuns are rtk's subcommands that run the command after them. rtk's others
+// are named for the program they run: rtk kubectl ARG...
+var rtkRuns = setOf("proxy", "bypass", "run", "err", "test", "summary")
+
+var rtkRunOpts = optSpec{code: setOf("c", "command"), valued: setOf("shell")}
+
+// rtkCommand returns the index in args of the command that rtk runs and whose
+// output it shortens, or -1 and the code when it runs that instead: rtk run -c
+// CODE, or rtk err CODE, a command given as one argument. maki sends the
+// agent's commands through rtk when it is installed.
+func rtkCommand(args []string) (at int, code string) {
+	sub := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case sub == "" && rtkRuns[a]:
+			sub = a
+			if sub != "run" {
+				continue
+			}
+			if c, _, _ := rtkRunOpts.codes(args[i+1:]); len(c) > 0 {
+				return -1, c[0]
+			}
+		case a == "--shell":
+			i++
+		case sub == "test" && a == "!": // it negates the command's exit status
+		case len(a) > 1 && a[0] == '-':
+			if sub == "test" && a != "--" {
+				return -1, "" // the real test: rtk test -f FILE
+			}
+		case sub != "" && i == len(args)-1:
+			return -1, a
+		default:
+			return i, ""
+		}
+	}
+	return -1, ""
+}
+
 // takesCode reports whether a program can be given code to run as an argument.
 func takesCode(base string) bool {
-	return isShell(base) || isPython(base) || base == "su" || base == "script"
+	return isShell(base) || isPython(base) || base == "su" || base == scriptProgram || base == rtkProgram
 }
 
 // hasCode reports whether a program that takesCode is given any in args.
@@ -280,8 +329,11 @@ func hasCode(base string, args []string) bool {
 		return len(pythonScript(args).code) > 0
 	case base == "su":
 		return len(suCode(args)) > 0
+	case base == rtkProgram:
+		_, code := rtkCommand(args)
+		return code != ""
 	}
-	return len(scriptCode(args)) > 0
+	return len(scriptCode(args)) > 0 || scriptCommand(args) >= 0
 }
 
 // trapAction returns the code that trap sets for a signal. trap SIGNAL alone,

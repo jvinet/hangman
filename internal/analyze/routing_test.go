@@ -31,6 +31,8 @@ func TestRoutingSkipsHangman(t *testing.T) {
 		`hangman run -d x -- kubectl --context prod get pods`,
 		`timeout 600 hangman run -d x -- aws --profile Production/ReadOnlyAccess s3 ls`,
 		`hangman run -d x -- curl https://a.internal.example.com/ | jq .`,
+		`rtk proxy hangman run -d x -- kubectl --context prod get pods`,
+		`script -q /dev/null -- hangman run -d x -- kubectl --context prod get pods`,
 	} {
 		a := routeBash(t, script)
 		if len(a.Contexts)+len(a.Profiles)+len(a.Hosts) > 0 {
@@ -64,6 +66,8 @@ func TestRoutingWaits(t *testing.T) {
 		`bash -c "hangman run -d x -- ls $DIR"`:                    true,
 		`out=$(hangman wait 0198)`:                                 true,
 		`script -qc 'hangman run -d x -- ls' /dev/null`:            true,
+		`script -q /dev/null -- hangman run -d x -- ls`:            true,
+		`rtk proxy hangman run -d x -- ls`:                         true,
 		`trap 'hangman run -d x -- ls' EXIT`:                       true,
 		`find . -name '*.sql' -exec hangman run -d x --bash {} \;`: true,
 		"hangman run -d x --bash - <<'EOF'\nls\nEOF":               true,
@@ -115,14 +119,17 @@ func TestRoutingWrapperReadsOnlyItsOwnArguments(t *testing.T) {
 	}
 	// A command name built at run time is read by nothing, so the wrapper
 	// reports every target in its arguments, in routing and in the review.
-	for _, routing := range []bool{true, false} {
-		z := &Analyzer{Routing: routing}
-		a := z.Analyze(
-			context.Background(),
-			&protocol.Request{Kind: protocol.KindBash, Script: `sudo $K --context prod get pods`},
-		)
-		if !slices.Equal(a.Contexts, []string{"prod"}) {
-			t.Errorf("routing=%v: contexts = %v, want [prod]", routing, a.Contexts)
+	// So does script, whose command is shell code, when that doesn't parse.
+	for _, script := range []string{
+		`sudo $K --context prod get pods`,
+		`rtk proxy $K --context prod get pods`,
+		`script -q /dev/null -- $K --context prod get pods`,
+		`script -q /dev/null -- kubectl --context prod get pods -l 'a in (b)'`,
+	} {
+		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
+			if !slices.Equal(a.Contexts, []string{"prod"}) {
+				t.Errorf("%s: %s: contexts = %v, want [prod]", name, script, a.Contexts)
+			}
 		}
 	}
 }

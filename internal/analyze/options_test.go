@@ -278,8 +278,23 @@ func TestCommandsRunByOthers(t *testing.T) {
 		`find . -type f -exec grep -l + {} + -ok kubectl apply {} \;`: {"find", "grep", "kubectl"},
 		// find's + ends a command only after {}.
 		`find . -exec sudo -u + kubectl apply -f {} \;`:                {"find", "sudo", "kubectl"},
+		`script -q /dev/null -- kubectl get pods`:                      {"script", "kubectl"},
+		`script -q -- 'kubectl get pods | head' -1`:                    {"script", "kubectl", "head"},
+		`script -O -- kubectl`:                                         {"script"}, // -O's value is --
 		`rtk kubectl get pods`:                                         {"rtk", "kubectl"},
 		`AWS_PROFILE=x rtk aws s3 ls && rtk -v curl https://a.example`: {"rtk", "aws", "curl"},
+		`rtk grep run kubectl`:                                         {"rtk", "grep"},
+		`rtk proxy kubectl get pods -l 'a in (b)'`:                     {"rtk", "kubectl"},
+		`rtk bypass sudo kubectl get pods`:                             {"rtk", "sudo", "kubectl"},
+		`rtk --skip-env run kubectl logs -c app`:                       {"rtk", "kubectl"},
+		`rtk run -c 'kubectl get pods | head'`:                         {"rtk", "kubectl", "head"},
+		`rtk run -c 'kubectl get pods | head' --shell bash`:            {"rtk", "kubectl", "head"},
+		`rtk run --shell bash --command='kubectl get pods | head'`:     {"rtk", "kubectl", "head"},
+		`rtk err kubectl get pods`:                                     {"rtk", "kubectl"},
+		`rtk err 'cd x && kubectl get pods'`:                           {"rtk", "kubectl"},
+		`rtk summary --shell zsh 'kubectl get pods | head'`:            {"rtk", "kubectl", "head"},
+		`rtk test ! kubectl get pods`:                                  {"rtk", "kubectl"},
+		`rtk test -f kubectl`:                                          {"rtk"},
 	} {
 		if a := analyzeBash(t, script); !slices.Equal(a.Calls, want) {
 			t.Errorf("review: %s: calls %v, want %v", script, a.Calls, want)
@@ -335,6 +350,8 @@ func TestCodeWithExpansions(t *testing.T) {
 		`eval "kubectl --context prod get pods -n ${NS:-web}"`,
 		`assume dev --exec "kubectl --context prod get pods -n $NS"`,
 		`bash <<< "kubectl --context prod get pods -n $NS"`,
+		`script -q /dev/null -- kubectl --context prod get pods -n "$NS"`,
+		`rtk err "kubectl --context prod get pods -n $NS | tail"`,
 	} {
 		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
 			if !slices.Equal(a.Contexts, []string{"prod"}) || !slices.Contains(a.Calls, "kubectl") {
@@ -376,6 +393,8 @@ func TestScriptArguments(t *testing.T) {
 		"fish ./with-env.fish bash " + code,
 		"bash ./with-env.sh su deploy " + code,
 		"bash ./with-env.sh script -q /dev/null " + code,
+		"bash ./with-env.sh script -q /dev/null -- kubectl --context prod get pods",
+		"bash ./with-env.sh rtk run " + code,
 		"python3 ./with_env.py bash " + code,
 		"python3 -m with_env bash " + code,
 	} {
@@ -406,6 +425,7 @@ func TestScriptArguments(t *testing.T) {
 func TestNestingIsBounded(t *testing.T) {
 	for level, last := range map[string]string{
 		"find . -exec ":               "kubectl get pods",
+		"script -q /dev/null -- ":     "kubectl get pods",
 		"bash ./run.sh bash -c true ": "bash -c 'kubectl get pods'",
 	} {
 		if a := analyzeBash(t, strings.Repeat(level, maxNesting-1)+last); !slices.Contains(a.Calls, "kubectl") {

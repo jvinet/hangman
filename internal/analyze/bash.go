@@ -88,12 +88,10 @@ func (w *walker) script(src string, line int) error {
 	return nil
 }
 
-// nested analyzes a string that a command will run as shell code.
-func (w *walker) nested(src string, line int) {
-	if w.depth >= maxNesting {
-		return
-	}
-	_ = w.script(src, line) //nolint:errcheck // a string that does not parse runs nothing useful
+// nested analyzes a string that a command will run as shell code. It reports
+// whether it read the string: one that does not parse runs nothing useful.
+func (w *walker) nested(src string, line int) bool {
+	return w.depth < maxNesting && w.script(src, line) == nil
 }
 
 // inner analyzes a command that another one runs, or may run, from its
@@ -176,9 +174,7 @@ func (w *walker) command(words []string, lits []bool, code []string, line int) (
 		args := words[i+1:]
 		if w.routing && base == "hangman" {
 			// Its arguments are what vm-ops will run, not what runs here.
-			if len(args) > 0 && (args[0] == "run" || args[0] == "wait") {
-				w.a.Waits = true
-			}
+			w.a.Waits = w.a.Waits || waits(args)
 			return base, true
 		}
 		next := innerCommand(base, args)
@@ -190,10 +186,15 @@ func (w *walker) command(words []string, lits []bool, code []string, line int) (
 			own = args[:next]
 		}
 		w.a.addCall(name)
-		if w.routing {
-			w.a.addInvocation(base, args)
-			w.hosts(base, own)
+		if base == scriptProgram {
+			// It joins the command's words into shell code. When that isn't
+			// read, every argument counts here too.
+			if next >= 0 && !w.nested(strings.Join(code[i+1+next:], " "), line) {
+				own = args
+			}
+			next = -1
 		}
+		w.invocation(base, args, own)
 		w.ranDownload(name, line)
 		w.namedTargets(base, own)
 		w.semantics(base, args, code[i+1:], line)
@@ -206,6 +207,20 @@ func (w *walker) command(words []string, lits []bool, code []string, line int) (
 	return "", false
 }
 
+// invocation records what only routing needs of a command: its arguments, and
+// the hosts among its own.
+func (w *walker) invocation(base string, args, own []string) {
+	if w.routing {
+		w.a.addInvocation(base, args)
+		w.hosts(base, own)
+	}
+}
+
+// waits reports whether hangman, given args, waits for the operator.
+func waits(args []string) bool {
+	return len(args) > 0 && (args[0] == "run" || args[0] == "wait")
+}
+
 // literalAt reports whether word i is literal. A nil lits means every word is.
 func literalAt(lits []bool, i int) bool {
 	if len(lits) == 0 {
@@ -215,7 +230,7 @@ func literalAt(lits []bool, i int) bool {
 }
 
 // semantics handles commands that run code or commands they are given: eval,
-// source, trap, find, script, shells and interpreters, and Granted's assume.
+// source, trap, find, script, rtk, shells and interpreters, and Granted's assume.
 // code is args as codeWord gives them.
 func (w *walker) semantics(base string, args, code []string, line int) {
 	switch {
@@ -232,8 +247,12 @@ func (w *walker) semantics(base string, args, code []string, line int) {
 		w.nested(trapAction(code), line)
 	case base == "find":
 		w.findExec(args, code, line)
-	case base == "script":
+	case base == scriptProgram:
 		for _, c := range scriptCode(code) {
+			w.nested(c, line)
+		}
+	case base == rtkProgram:
+		if _, c := rtkCommand(code); c != "" {
 			w.nested(c, line)
 		}
 	case isInterpreter(base) || base == "su":
