@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,6 +155,20 @@ func TestWaitCommand(t *testing.T) {
 		if got := waitCommand("x", tc.wait); got != tc.want {
 			t.Errorf("HANGMAN_WAIT=%q, --wait %s: %q, want %q", tc.env, tc.wait, got, tc.want)
 		}
+	}
+}
+
+// A client that has no guard, and is interrupted before the broker answered its
+// submit, can't promise a withdrawal: it says how to make one.
+func TestCutSubmitWithoutAGuard(t *testing.T) {
+	c, _ := fakeBroker(t, http.StatusAccepted, protocol.Response{ID: "x", Status: protocol.StatusPending})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stderr bytes.Buffer
+	o := IO{Stdout: io.Discard, Stderr: &stderr}
+	code := submitAndWait(ctx, c, &protocol.Request{ID: "x"}, &runOpts{}, o, nil)
+	if code != ExitPending || !strings.Contains(stderr.String(), "it stays pending; run: hangman cancel x") {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 }
 

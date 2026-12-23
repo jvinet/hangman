@@ -215,6 +215,11 @@ func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *
 		// The broker may have the request, or get it yet. The guard tries
 		// again when the broker doesn't know it.
 		g.abandon()
+		if g == nil {
+			o.say("canceled: interrupted; if the broker has request %s, it stays pending; run: hangman cancel %s",
+				req.ID, req.ID)
+			return ExitPending
+		}
 		o.say("canceled: interrupted; request %s is withdrawn if the broker has it", req.ID)
 		return ExitPending
 	}
