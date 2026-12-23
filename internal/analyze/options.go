@@ -185,6 +185,13 @@ var (
 			"w", "whitelist-environment"),
 		permute: true,
 	}
+	// util-linux's script; the BSDs' takes no code.
+	scriptOpts = optSpec{
+		code: setOf("c", "command"),
+		valued: setOf("I", "log-in", "O", "log-out", "B", "log-io", "T", "log-timing",
+			"m", "logging-format", "E", "echo", "o", "output-limit"),
+		permute: true,
+	}
 )
 
 // codes returns the code in a program's options, and the arguments it didn't
@@ -235,4 +242,22 @@ func pythonScript(args []string) scriptSource {
 func suCode(args []string) []string {
 	code, _ := suOpts.codes(args)
 	return code
+}
+
+// scriptCode returns the code that script runs in a terminal it records.
+func scriptCode(args []string) []string {
+	code, _ := scriptOpts.codes(args)
+	return code
+}
+
+// trapAction returns the code that trap sets for a signal. trap SIGNAL alone,
+// and an action of -, set none.
+func trapAction(args []string) string {
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		args = args[1:] // --, or -p, which only prints
+	}
+	if len(args) < 2 || args[0] == "-" {
+		return ""
+	}
+	return args[0]
 }

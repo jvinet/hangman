@@ -202,9 +202,9 @@ func literalAt(lits []bool, i int) bool {
 	return i < len(lits) && lits[i]
 }
 
-// semantics handles commands that run code they are given: eval, source,
-// shells and interpreters, and Granted's assume. code is args as codeWord
-// gives them.
+// semantics handles commands that run code or commands they are given: eval,
+// source, trap, find, script, shells and interpreters, and Granted's assume.
+// code is args as codeWord gives them.
 func (w *walker) semantics(base string, args, code []string, line int) {
 	switch {
 	case base == "eval":
@@ -216,6 +216,14 @@ func (w *walker) semantics(base string, args, code []string, line int) {
 		w.assume(args, code, line)
 	case base == "env":
 		w.envAssigns(args, line)
+	case base == "trap":
+		w.nested(trapAction(code), line)
+	case base == "find":
+		w.findExec(args, code, line)
+	case base == "script":
+		for _, c := range scriptCode(code) {
+			w.nested(c, line)
+		}
 	case isInterpreter(base) || base == "su":
 		w.interpreter(base, args, code, line)
 	}
@@ -247,6 +255,22 @@ func (w *walker) interpreter(base string, args, code []string, line int) {
 				w.interpreterFile(base, a, line)
 				return
 			}
+		}
+	}
+}
+
+// findExec follows each command that find runs: -exec CMD ARG... ; or {} +.
+func (w *walker) findExec(args, code []string, line int) {
+	for i := 0; i < len(args); i++ {
+		if !findExecs[args[i]] {
+			continue
+		}
+		start := i + 1
+		for i++; i < len(args) && args[i] != ";" && (args[i] != "+" || args[i-1] != "{}"); {
+			i++
+		}
+		if start < i {
+			w.command(args[start:i], nil, code[start:i], line)
 		}
 	}
 }

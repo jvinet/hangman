@@ -42,6 +42,9 @@ var wrappers = map[string]wrapper{
 	"busybox": {},
 }
 
+// findExecs are find's actions that run a command.
+var findExecs = setOf("-exec", "-execdir", "-ok", "-okdir")
+
 // innerCommand returns the index in args of the command a wrapper runs, or
 // -1 when base is not a wrapper or runs nothing (command -v, a bare xargs).
 func innerCommand(base string, args []string) int {
