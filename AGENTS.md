@@ -26,6 +26,7 @@ make test-pi        # the Pi extension in a real Pi, with a faux model (needs pi
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax with its mock provider (needs hax)
 make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
+make test-maki      # the maki plugin and its backstop in a real maki (needs maki)
 make fmt            # golangci-lint fmt (gofumpt, gci, golines)
 make lint           # golangci-lint run
 make check          # fmt + lint + test
@@ -37,7 +38,7 @@ make check          # fmt + lint + test
 cmd/hangman/            # subcommand dispatch; serve wires the broker, store, scanner and TUI
 internal/
   protocol/             # wire types, UUIDv7, request validation
-  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command
+  client/               # hangman run/wait/cancel/tools/route, exit codes, the notify command, the guard
   route/                # routing rules from client.toml: local, hangman or blocked
   broker/               # state machine, approve/deny/kill, preflight, HTTP API, allowlist
   tui/                  # list, review, deny prompt, tools view (tuikit chrome)
@@ -54,6 +55,7 @@ integrations/pi/        # the Pi extension (hangman.ts) and its end-to-end test
 integrations/claude-code/  # the Claude Code hook (hangman-hook.sh) and its test
 integrations/hax/       # the shell hax runs bash commands in (hangman-bash), the skill, the test
 integrations/opencode/  # the OpenCode plugin (server.ts) and its end-to-end test
+integrations/maki/      # the maki plugin (a Lua package) and its end-to-end test
 deploy/                 # serve.example.toml, client.example.toml, the sudoers rule
 docs/                   # design and runbooks
 ```
@@ -67,9 +69,9 @@ docs/                   # design and runbooks
 - Text that people or agents read never says vm-dev or vm-ops: those are the
   design's role labels, and the machines can be called anything. Comments and
   docs may use them. `TestNoStringNamesVMDevOrVMOps` checks every string in
-  the Go code, the hook, Pi and OpenCode tests check the session context and
-  what the agent is told, and the hax test checks the skill and what the shell
-  prints.
+  the Go code, the hook, Pi, OpenCode and maki tests check the session context
+  and what the agent is told, and the hax test checks the skill and what the
+  shell prints.
 - Tests are deterministic: wait for a state (a channel, `Wait`, a unit becoming
   active), never an interval.
 
@@ -175,13 +177,14 @@ agreement, not a code review alone.
   it, with a test config and a stub hangman for the failures, and checks each
   decision. It needs `jq` and builds `dist/hangman` first. It doesn't start
   Claude Code; the README says what was checked in a live session.
-- `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`),
-  then a real hax in one-shot mode, with its mock provider making the bash
-  calls and a fake broker. It needs `hax`, `jq` and `node`, and builds
-  `dist/hangman` first. One case pins a gap rather than a feature: a task
-  still running when hax leaves a conversation is killed with SIGKILL, and its
-  request stays pending. When hax changes that, the case fails: update the
-  README and the design doc.
+- `make test-hax` runs hax's shell as hax runs it (`hangman-bash -c COMMAND`)
+  and as maki's backstop does (as `BASH_ENV`), then a real hax in one-shot
+  mode, with its mock provider making the bash calls and a fake broker. It
+  needs `hax`, `jq` and `node`, and builds `dist/hangman` first. Two cases
+  check the client's guard: hax kills a task outright when it leaves a
+  conversation, and on Esc with `bash.timeout_grace` 0, and the guard's
+  withdrawal reaches the broker after hax has exited. The Pi test checks the
+  same under Pi's own bash tool.
 - `make test-opencode` runs the OpenCode plugin in a real OpenCode: each case
   starts a private server (`opencode serve`) with config, data and cache
   directories of its own, never the background server, and runs one prompt
@@ -191,6 +194,23 @@ agreement, not a code review alone.
   gap: the plugin doesn't route a command the user types. When OpenCode
   changes a case's premise, the case fails: update the README and the design
   doc's OpenCode table.
+- `make test-maki` runs the maki plugin and its backstop, hax's shell as
+  `BASH_ENV`, in a real maki: each case runs one prompt (`maki -p`) with
+  directories of its own, a stub model making the calls and a fake broker, four
+  cases at a time. It needs `maki`, `jq` and `node`, and builds `dist/hangman`
+  first. maki runs a call whose hook fails, so the plugin must catch every error
+  and answer in time; the cases that set `hangman` or `HANGMAN_BIN` check that.
+  maki stops a command with SIGKILL alone, so one case checks the client's guard
+  there: its withdrawal reaches the broker after maki has exited. Another kills
+  maki, which stops nothing, and checks that the client withdraws the request
+  itself. One case pins a gap: another package's `tool.*` layer can drop the
+  plugin's denial. When maki closes that, the case fails: update the README and
+  the design doc's maki table.
+- The guard's tests in `internal/client` run the test binary as the client,
+  the launcher and the guard (`TestMain`), kill the client the way each
+  harness does, and find the guard through `/proc` and a pidfd, so they need
+  Linux. `TestMain` sets `GORACE=atexit_sleep_ms=0` for those processes:
+  under `-race`, each would otherwise take a second to exit.
 - `TestExampleConfig` checks `deploy/client.example.toml` against its own
   `[route.tests]`; change both together. `TestExampleConfigVetting` loads
   `deploy/serve.example.toml` with each vetter backend turned on.

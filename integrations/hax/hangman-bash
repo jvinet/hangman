@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hangman for hax: send the bash commands that need vm-ops through hangman.
-# It is also OpenCode's backstop, when the plugin doesn't load: the README's
-# "OpenCode" section has the setting.
+# It is also the backstop for OpenCode and maki, when their plugins don't load:
+# the README's "OpenCode" and "maki" sections have the settings.
 #
 # hax has no hooks, but it runs every bash tool command as `SHELL -c COMMAND`,
 # with SHELL from its bash.shell setting. `make install` puts this script
@@ -28,10 +28,22 @@
 # hax runs its own bash instead, after one warning, when bash.shell names
 # nothing executable: then nothing is routed.
 #
+# maki has no setting for its shell: it runs every command as
+# `bash -c COMMAND`. But a bash that isn't interactive first sources the file
+# BASH_ENV names, so with BASH_ENV naming this script, that bash asks
+# `hangman-bash --check COMMAND` first. That runs nothing: it exits 0 when the
+# command can run here, and otherwise says why and exits 126, and so does the
+# bash, without running it. Commands get HANGMAN_HARNESS=maki then, and no
+# HANGMAN_WAIT: maki kills a command that reaches its timeout, 2 minutes for the
+# agent's and 5 for one typed with `!`, so hangman run has to end by itself
+# first, after 90s, with the request's ID in what it prints. bash ignores a
+# BASH_ENV that names nothing, without a word.
+#
 # hax stops a command with SIGTERM, on Esc and when a task is killed, and the
-# client withdraws a pending request then. But it sends SIGKILL to the tasks
-# of a conversation it leaves, so a request pending in one stays pending: the
-# README's "hax" section has the details.
+# client withdraws a pending request then. It sends SIGKILL to the tasks of a
+# conversation it leaves, and on Esc when bash.timeout_grace is 0; the
+# client's guard withdraws the request then. The README's "hax" section has
+# the details.
 #
 # Environment:
 #   HANGMAN_BIN            the hangman binary (default: hangman on PATH)
@@ -39,6 +51,19 @@
 #
 # No set -u or -o pipefail: with SHELLOPTS exported, they would reach the
 # bash that runs the command.
+
+# Sourced, through BASH_ENV: this is the bash that will run the command, so
+# leave nothing in it but the environment a command gets. BASH_ENV goes first,
+# so only this bash is checked, not the ones its command starts. A bash that
+# runs a script file has no command to check.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+	unset BASH_ENV
+	if [ -n "${BASH_EXECUTION_STRING+set}" ]; then
+		"${BASH_SOURCE[0]}" --check "$BASH_EXECUTION_STRING" </dev/null || exit
+		export HANGMAN_HARNESS="${HANGMAN_HARNESS:-maki}"
+	fi
+	return 0
+fi
 
 HANGMAN=${HANGMAN_BIN:-hangman}
 LIMIT=${HANGMAN_ROUTE_TIMEOUT:-10}
@@ -51,7 +76,7 @@ not_run() {
 	exit "$NOT_RUN"
 }
 
-if [ "$#" != 2 ] || [ "$1" != -c ]; then
+if [ "$#" != 2 ] || [[ $1 != -c && $1 != --check ]]; then
 	not_run "Blocked by hangman: this shell runs a command given as \`-c COMMAND\`, the way hax gives one, and it got something else ($# arguments), so nothing was run."
 fi
 script=$2
@@ -101,6 +126,9 @@ if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
 	to=$(jq -r '.to // empty' <<<"$out" 2>/dev/null)
 fi
 if [ "$rc" = 0 ] && [ "$to" = local ]; then
+	if [ "$1" = --check ]; then
+		exit 0
+	fi
 	export HANGMAN_WAIT=${HANGMAN_WAIT:-15m}
 	if [ -z "${OPENCODE_TERMINAL:-}" ]; then
 		export HANGMAN_HARNESS=${HANGMAN_HARNESS:-hax}

@@ -38,11 +38,29 @@ var wrappers = map[string]wrapper{
 	"chroot": {valueOpts: setOf("--userspec", "--groups"), positional: 1},
 	"flock":  {valueOpts: setOf("-w", "-E", "--timeout", "--conflict-exit-code"), positional: 1},
 	"strace": {valueOpts: setOf("-o", "-e", "-p", "-s", "-u")},
+	// busybox APPLET ARG... runs the applet: busybox sh -c CODE.
+	"busybox": {},
 }
+
+// findExecs are find's actions that run a command.
+var findExecs = setOf("-exec", "-execdir", "-ok", "-okdir")
+
+// Two programs that run a command as wrappers do, but may read it as shell code.
+const (
+	rtkProgram    = "rtk"    // see rtkCommand
+	scriptProgram = "script" // see scriptCommand
+)
 
 // innerCommand returns the index in args of the command a wrapper runs, or
 // -1 when base is not a wrapper or runs nothing (command -v, a bare xargs).
 func innerCommand(base string, args []string) int {
+	switch base {
+	case rtkProgram:
+		at, _ := rtkCommand(args)
+		return at
+	case scriptProgram:
+		return scriptCommand(args)
+	}
 	spec, ok := wrappers[base]
 	if !ok {
 		return -1
@@ -90,7 +108,7 @@ func optionValue(args []string, opt string) (string, bool) {
 	return "", false
 }
 
-var shells = setOf("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "busybox")
+var shells = setOf("sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish")
 
 func isShell(base string) bool { return shells[base] }
 
@@ -204,51 +222,4 @@ func urlHost(s string) string {
 		return ""
 	}
 	return s
-}
-
-// shellReadsStdin reports whether a shell given these arguments reads its
-// script from stdin: no -c and no script file, or -s.
-func shellReadsStdin(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-" || a == "--":
-			return i+1 >= len(args)
-		case a == "-o" || a == "+o" || a == "-O" || a == "+O" || a == "--rcfile" || a == "--init-file":
-			i++
-		case strings.HasPrefix(a, "--"):
-		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+"):
-			if strings.Contains(a[1:], "c") {
-				return false
-			}
-			if strings.Contains(a[1:], "s") {
-				return true
-			}
-		default:
-			return false // a script file
-		}
-	}
-	return true
-}
-
-// pythonReadsStdin reports whether python given these arguments reads its
-// script from stdin: no -c, -m or script file, or a script file of -.
-func pythonReadsStdin(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-":
-			return true
-		case a == "-W" || a == "-X" || a == "--check-hash-based-pycs":
-			i++
-		case strings.HasPrefix(a, "-W") || strings.HasPrefix(a, "-X") || strings.HasPrefix(a, "--"):
-		case strings.HasPrefix(a, "-"):
-			if strings.ContainsAny(a[1:], "cm") {
-				return false
-			}
-		default:
-			return false // a script file
-		}
-	}
-	return true
 }

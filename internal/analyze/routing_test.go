@@ -4,7 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jvinet/hangman/internal/protocol"
@@ -32,6 +31,8 @@ func TestRoutingSkipsHangman(t *testing.T) {
 		`hangman run -d x -- kubectl --context prod get pods`,
 		`timeout 600 hangman run -d x -- aws --profile Production/ReadOnlyAccess s3 ls`,
 		`hangman run -d x -- curl https://a.internal.example.com/ | jq .`,
+		`rtk proxy hangman run -d x -- kubectl --context prod get pods`,
+		`script -q /dev/null -- hangman run -d x -- kubectl --context prod get pods`,
 	} {
 		a := routeBash(t, script)
 		if len(a.Contexts)+len(a.Profiles)+len(a.Hosts) > 0 {
@@ -45,6 +46,42 @@ func TestRoutingSkipsHangman(t *testing.T) {
 	review := analyzeBash(t, `hangman run -d x -- kubectl --context prod get pods`)
 	if !slices.Equal(review.Contexts, []string{"prod"}) {
 		t.Errorf("review contexts = %v, want [prod]", review.Contexts)
+	}
+}
+
+// TestRoutingWaits pins what counts as waiting for the operator: a call of
+// hangman run or hangman wait, wherever routing reads a call, and not a
+// command that only mentions one. A harness gives such a command a longer timeout, so a
+// miss cuts the wait short, and a mention would lose the timeout it was given.
+func TestRoutingWaits(t *testing.T) {
+	for script, want := range map[string]bool{
+		`hangman run -d x -- kubectl --context prod get pods`:      true,
+		`hangman wait 0198 --wait 15m`:                             true,
+		`"hangman" run -d x -- ls`:                                 true,
+		"hangman \\\n  run -d x -- ls":                             true,
+		`~/.local/bin/hangman run -d x -- ls | jq .`:               true,
+		`cd /tmp && HANGMAN_SESSION=x timeout 60 hangman run ls`:   true,
+		`bash -c 'hangman run -d x -- ls'`:                         true,
+		`bash -lc 'hangman run -d x -- ls'`:                        true,
+		`bash -c "hangman run -d x -- ls $DIR"`:                    true,
+		`out=$(hangman wait 0198)`:                                 true,
+		`script -qc 'hangman run -d x -- ls' /dev/null`:            true,
+		`script -q /dev/null -- hangman run -d x -- ls`:            true,
+		`rtk proxy hangman run -d x -- ls`:                         true,
+		`trap 'hangman run -d x -- ls' EXIT`:                       true,
+		`find . -name '*.sql' -exec hangman run -d x --bash {} \;`: true,
+		"hangman run -d x --bash - <<'EOF'\nls\nEOF":               true,
+		`echo 'docs: hangman run' > note; sleep 12`:                false,
+		`git commit -m "docs: say what hangman wait does"`:         false,
+		`grep -c 'hangman run' README.md`:                          false,
+		"cat > note <<'EOF'\nhangman run -d x -- ls\nEOF":          false,
+		`hangman tools; hangman cancel 0198`:                       false,
+		`hangman route --bash - <<<'hangman run ls'`:               false,
+		`./run hangman run`:                                        false,
+	} {
+		if a := routeBash(t, script); a.Waits != want || a.ParseError != "" {
+			t.Errorf("%s: waits = %v, want %v (parse error %q)", script, a.Waits, want, a.ParseError)
+		}
 	}
 }
 
@@ -82,14 +119,17 @@ func TestRoutingWrapperReadsOnlyItsOwnArguments(t *testing.T) {
 	}
 	// A command name built at run time is read by nothing, so the wrapper
 	// reports every target in its arguments, in routing and in the review.
-	for _, routing := range []bool{true, false} {
-		z := &Analyzer{Routing: routing}
-		a := z.Analyze(
-			context.Background(),
-			&protocol.Request{Kind: protocol.KindBash, Script: `sudo $K --context prod get pods`},
-		)
-		if !slices.Equal(a.Contexts, []string{"prod"}) {
-			t.Errorf("routing=%v: contexts = %v, want [prod]", routing, a.Contexts)
+	// So does script, whose command is shell code, when that doesn't parse.
+	for _, script := range []string{
+		`sudo $K --context prod get pods`,
+		`rtk proxy $K --context prod get pods`,
+		`script -q /dev/null -- $K --context prod get pods`,
+		`script -q /dev/null -- kubectl --context prod get pods -l 'a in (b)'`,
+	} {
+		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
+			if !slices.Equal(a.Contexts, []string{"prod"}) {
+				t.Errorf("%s: %s: contexts = %v, want [prod]", name, script, a.Contexts)
+			}
 		}
 	}
 }
@@ -183,46 +223,6 @@ EOF`})
 	}
 	if !slices.Contains(programs(a), "kubectl") || !slices.Contains(programs(a), "curl") {
 		t.Fatalf("invocations = %v", programs(a))
-	}
-}
-
-func TestReadsStdin(t *testing.T) {
-	shells := map[string]bool{
-		"":                 true,
-		"-e":               true,
-		"-s foo":           true,
-		"-xs":              true,
-		"- ":               true,
-		"--":               true,
-		"-o pipefail":      true,
-		"--norc":           true,
-		"script.sh":        false,
-		"-c x":             false,
-		"-ec x":            false,
-		"-- script.sh":     false,
-		"-o pipefail x.sh": false,
-	}
-	for args, want := range shells {
-		if got := shellReadsStdin(strings.Fields(args)); got != want {
-			t.Errorf("bash %s: reads stdin %v, want %v", args, got, want)
-		}
-	}
-	pythons := map[string]bool{
-		"":             true,
-		"-":            true,
-		"-u":           true,
-		"-W ignore":    true,
-		"-Wignore":     true,
-		"-u -":         true,
-		"x.py":         false,
-		"-c x":         false,
-		"-m json.tool": false,
-		"-Ic x":        false,
-	}
-	for args, want := range pythons {
-		if got := pythonReadsStdin(strings.Fields(args)); got != want {
-			t.Errorf("python %s: reads stdin %v, want %v", args, got, want)
-		}
 	}
 }
 

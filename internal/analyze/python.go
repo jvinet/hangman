@@ -157,7 +157,8 @@ func (z *Analyzer) python(ctx context.Context, a *Analysis, src string, line int
 	}
 	w := z.newWalker(a)
 	for _, av := range res.Argvs {
-		w.command(toStrings(av[0]), nil, at(av[1]))
+		words := toStrings(av[0])
+		w.command(words, nil, words, at(av[1]))
 	}
 	for _, sh := range res.Shells {
 		w.nested(text(sh[0]), max(at(sh[1]), 1))

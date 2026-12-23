@@ -221,7 +221,7 @@ func TestNotifyEndsBeforeTheWithdrawal(t *testing.T) {
 	}
 	done := make(chan int, 1)
 	var stderr bytes.Buffer
-	go func() { done <- submitAndWait(ctx, c, &req, opts, IO{Stdout: &bytes.Buffer{}, Stderr: &stderr}) }()
+	go func() { done <- submitAndWait(ctx, c, &req, opts, IO{Stdout: &bytes.Buffer{}, Stderr: &stderr}, nil) }()
 	<-polling
 	cancel()
 	if code := <-done; code != ExitPending {
@@ -254,7 +254,7 @@ func TestNotifyCommandCantDisturbTheClient(t *testing.T) {
 	// captured too, not only the writers the client prints to.
 	procOut := captureFile(t, &os.Stdout)
 	procErr := captureFile(t, &os.Stderr)
-	code := submitAndWait(context.Background(), c, &req, opts, IO{Stdout: &stdout, Stderr: &stderr})
+	code := submitAndWait(context.Background(), c, &req, opts, IO{Stdout: &stdout, Stderr: &stderr}, nil)
 	leaked := procOut() + procErr() + stdout.String() + stderr.String()
 	if code != 0 {
 		t.Fatalf("exit %d, want the command's 0; stderr %q", code, stderr.String())

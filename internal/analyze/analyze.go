@@ -35,8 +35,10 @@ const (
 // LongLine is the length, in characters, past which a line is flagged.
 const LongLine = 200
 
-// maxNesting bounds how deep `bash -c`, `eval` and `assume --exec` strings
-// are parsed.
+// maxNesting bounds how deep shell code inside shell code is parsed (bash -c,
+// eval, su -c, trap, script -c), and, in one piece of code, how many commands
+// that run commands are followed (find -exec find -exec). It keeps the analysis
+// linear in the size of the request, which an agent writes.
 const maxNesting = 4
 
 // Flag is one construct the operator should look at.
@@ -59,6 +61,9 @@ type Analysis struct {
 	// Set only when routing (see Analyzer.Routing).
 	Invocations []Invocation `json:"invocations,omitempty"`
 	Hosts       []string     `json:"hosts,omitempty"`
+	// Waits is set when a command calls hangman run or hangman wait, which
+	// wait for the operator.
+	Waits bool `json:"waits,omitempty"`
 }
 
 // Invocation is one program a command runs, after wrappers such as sudo and
@@ -98,9 +103,9 @@ type Analyzer struct {
 
 	// Routing analyzes a command the way hangman route needs it in vm-dev.
 	// A call to hangman itself is skipped, since its arguments are bound
-	// for vm-ops, every program run is recorded with its arguments
-	// (Invocations), and the hosts that network clients are pointed at are
-	// collected (Hosts).
+	// for vm-ops, except to see whether it waits for the operator (Waits),
+	// every program run is recorded with its arguments (Invocations), and
+	// the hosts that network clients are pointed at are collected (Hosts).
 	Routing bool
 }
 
@@ -113,7 +118,7 @@ func (z *Analyzer) Analyze(ctx context.Context, req *protocol.Request) Analysis 
 		// that name (printf, echo, test).
 		a.Calls = appendUnique(a.Calls, req.Argv[0])
 		w := z.newWalker(&a)
-		w.command(req.Argv, nil, 1)
+		w.command(req.Argv, nil, req.Argv, 1)
 		z.pythonSnippets(ctx, &a, *w.pySnippets)
 		textFlags(&a, "argv", strings.Join(req.Argv, " "))
 	case protocol.KindBash:

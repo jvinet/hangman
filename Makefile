@@ -51,6 +51,10 @@ test-hax: build ## Test hax's shell, then a real hax with its mock provider (nee
 test-opencode: build ## Test the OpenCode plugin end to end in a real OpenCode (needs opencode on PATH)
 	node integrations/opencode/test/run.mjs
 
+.PHONY: test-maki
+test-maki: build ## Test the maki plugin and its backstop end to end in a real maki (needs maki on PATH)
+	node integrations/maki/test/run.mjs
+
 .PHONY: fmt
 fmt: ## Format code (gofumpt, gci, golines via golangci-lint)
 	golangci-lint fmt ./...

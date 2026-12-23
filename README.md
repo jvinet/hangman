@@ -77,8 +77,11 @@ hangman route --bash FILE|-   # does this command run here, or go to vm-ops? (se
   with its status, or 128+N when signal N ended it.
 - `--wait` defaults to 90 seconds, under Claude Code's 2-minute bash timeout, or
   to `HANGMAN_WAIT`. Past it, the client exits 75 and prints the
-  `hangman wait ID` to run.
-- Ctrl-C while the request is pending withdraws it.
+  `hangman wait ID` to run, with the same `--wait` if that was longer than the
+  default.
+- Ctrl-C while the request is pending withdraws it, and so does a kill the
+  client can't catch, or the end of whatever reads its stderr: see
+  [When the client is killed](#when-the-client-is-killed).
 
 Any other outcome prints one `hangman: <status>: ...` line on stderr. The exit
 codes are:
@@ -103,7 +106,7 @@ echo 'url = "http://100.64.0.1:7700"' > ~/.config/hangman/client.toml   # or set
 hangman tools                      # checks the connection and shows the toolset
 ```
 
-Under Pi, Claude Code, hax and OpenCode, the integrations in
+Under Pi, Claude Code, hax, OpenCode and maki, the integrations in
 [Routing](#routing-what-runs-here-and-what-goes-to-vm-ops) tell agents about
 hangman. For another harness, say it in their instructions file (`AGENTS.md` in
 vm-dev): which commands go through `hangman run`, and to run `hangman tools`
@@ -126,7 +129,8 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
   stops when you approve or deny the request, when the request is withdrawn or
   expires, and when the client stops waiting first (`--wait` passes, Ctrl-C, or
   a failure). `hangman wait` on a request that is already finished runs
-  nothing.
+  nothing. A client killed while it waits leaves the `end` to its guard (see
+  [When the client is killed](#when-the-client-is-killed)).
 - Its environment is the client's, `TMUX_PANE` included, plus the request's
   `HANGMAN_REQUEST_ID`, `HANGMAN_REQUEST_CODE` and `HANGMAN_REQUEST_STATUS`
   (`pending` for `wait`; for `end`, the status the request moved to, or
@@ -139,8 +143,54 @@ notify = ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "hangman"]
 - **Install the client that knows `notify` before you add the line.** An older
   client refuses a setting it doesn't know (`unknown setting notify`, exit 64),
   so `hangman route --test` fails, and the Claude Code hook, the Pi extension,
-  hax's shell and the OpenCode plugin block every command until the line goes
-  or the client is updated.
+  hax's shell and the OpenCode and maki plugins block every command until the
+  line goes or the client is updated.
+
+### When the client is killed
+
+A harness can stop a command without letting it finish. maki and Pi's bash tool
+send SIGKILL alone, hax does to the tasks of a conversation it leaves, and
+Claude Code sends it 1.5 seconds after SIGTERM, which can cut the client's own
+withdrawal short. A client killed that way runs nothing, so its pending request
+stayed in the console with nobody waiting for the result.
+
+So `hangman run` and `hangman wait` start a guard, `hangman guard` in `ps`,
+before they submit, which withdraws the request when the client dies:
+
+- The client and the guard share a pipe. The client stands the guard down
+  whenever it stops on its own terms: the request was decided, `--wait`
+  passed (the request stays pending, for `hangman wait`), the broker was out
+  of reach, or the client withdrew the request itself on Ctrl-C or SIGTERM.
+  When the pipe closes without that, the client is gone, or was interrupted
+  before the broker answered its submit, and the guard withdraws the request.
+  One that is no longer pending stays as it is.
+- When the client's wait was open, the guard also runs the notify command's
+  `end`, with the client's `HANGMAN_PID`, so a tab that showed the wait stops
+  showing it.
+- It runs in a session of its own, and nothing runs it: the client starts it
+  through a launcher that exits at once. Claude Code signals every process it
+  finds below the command by parent pid, in any session.
+- Its stdin, stdout and stderr are the null device, and it holds no other
+  descriptor of the harness's, so a harness that reads a command's output to
+  the end doesn't wait for it.
+- It lives as long as the client. After the client is killed, it tries for
+  10 seconds at most, and runs the notify command for 5 more at most. A
+  request the broker doesn't know is tried again, since the client may have
+  died with its submit on the way.
+- A kill that takes a whole cgroup, as stopping a systemd unit does, takes the
+  guard too. A client that can't start its guard says so on stderr
+  (`hangman: warning: no guard for request ...`) and goes on.
+
+A harness can also go without stopping its commands: maki does when its terminal
+closes, and when it is killed. The client gets no signal then, so it watches its
+stderr, and withdraws the request, as on Ctrl-C, once nobody can read it:
+
+- That takes a pipe, a socket or a terminal. When stderr is a file, as under
+  Claude Code, or goes to `/dev/null` or another program (`2>&1 | tail -1`), the
+  client goes on waiting, and the request stays pending until you decide it or it
+  expires.
+- `hangman run ... 2>&1 | head -1` withdraws the request as soon as `head` has
+  its line: the rest of the output would be lost.
 
 ## Routing: what runs here and what goes to vm-ops
 
@@ -181,8 +231,14 @@ blocked = ["kubectl get pods"]
 - hangman reads the contexts (`--context`, `--kube-context`,
   `kubectl config use-context`, `kubectx`), the profiles (`--profile`,
   `AWS_PROFILE`, `assume`) and the hosts given to curl, wget and other HTTP
-  clients, through wrappers, `bash -c`, `eval`, `assume --exec` and heredocs fed
-  to a shell. A URL in a commit message or an `echo` is not a host.
+  clients, through wrappers (`sudo`, `xargs`, `rtk`), `eval`, `assume --exec`,
+  the code a shell, `su` or python gets from `-c`, in a cluster of options too
+  (`bash -lc`), and heredocs and here-strings fed to one. It reads what
+  `find -exec`, `trap` and `script` run, too, and code for a shell among a
+  script's arguments (`bash ./with-env.sh bash -c "..."`). Shell code may have
+  expansions in it (`bash -c "... $NS"`): a target built at run time isn't read,
+  and the rest is.
+  A URL in a commit message or an `echo` is not a host.
 - Each target is checked against the rules in order, and the first match
   decides. A command goes through hangman if anything in it does.
 - A `program` rule matches that program's calls, and `args` match its arguments
@@ -191,6 +247,8 @@ blocked = ["kubectl get pods"]
 - `require` blocks a call that names no target, which would use vm-dev's default
   context or profile, where routing can't see it.
 - A `hangman` call's own arguments are skipped: they are bound for vm-ops.
+  `--json` says whether the command waits for the operator (`waits`): it calls
+  `hangman run` or `hangman wait`.
 - A misspelled setting is an error, so a rule can't be silently missing.
 - `hangman route --test` checks the commands in `[route.tests]`, both ways.
 
@@ -214,10 +272,10 @@ project):
   blocks a command bound for vm-ops. The agent gets hangman's reason.
 - It fails closed: when `hangman route --test` fails at session start, or
   `hangman route` can't decide, every bash call is blocked with the error.
-- Pi's bash tool sends SIGKILL to the whole command on Esc or a timeout, so a
-  pending request stayed pending in vm-ops with nobody waiting for it. A command
-  that calls hangman gets SIGTERM instead, and SIGKILL 11 seconds later, so the
-  client withdraws the request.
+- Pi's bash tool sends SIGKILL to the whole command on Esc or a timeout. The
+  client's guard withdraws a pending request then, but the tool result doesn't
+  say so. A command that calls hangman gets SIGTERM instead, and SIGKILL 11
+  seconds later, so the client withdraws the request itself, and says so.
 - Pi's bash tool has no timeout, so bash commands get `HANGMAN_WAIT=15m` (the
   default `pending_ttl`): `hangman run` waits for the operator instead of
   exiting 75 after 90 seconds.
@@ -281,8 +339,9 @@ Merge this into the `env` and `hooks` already there:
   `HANGMAN_WAIT=15m`: `hangman run` waits for the operator instead of exiting 75
   after 90 seconds.
 - Esc, and stopping a background task, send SIGTERM to the whole command and
-  SIGKILL 1.5 seconds later. The client withdraws a pending request on SIGTERM,
-  so unlike Pi, Claude Code needs no gentler stop.
+  SIGKILL 1.5 seconds later, each to every process below it, in any session.
+  The client withdraws a pending request on SIGTERM, and its guard does when
+  the SIGKILL comes first, so unlike Pi, Claude Code needs no gentler stop.
 - The SessionStart hook adds a `<hangman>` section to the context: how to use
   hangman, the routing rules and `hangman tools`. It runs again after `/clear`,
   a resume and a compaction. A session already running when you register the
@@ -339,16 +398,14 @@ ln -s /path/to/hangman/integrations/hax/skill ~/.config/hax/skills/hangman
 - Esc Esc, and killing a task (`task_wait`'s kill, `/tasks kill`), send SIGTERM
   to the whole command and SIGKILL `bash.timeout_grace` (2 seconds) later. The
   client withdraws a pending request on SIGTERM, so no gentler stop is needed.
-  A `bash.timeout_grace` of 0 sends SIGKILL at once, which leaves the request
-  pending.
-- **Leaving a conversation kills its tasks outright.** At the end of a
-  one-shot run (`hax -p`), and on quitting, `/new` and `/resume`, hax sends
-  SIGKILL to every task still running and says
-  `stopping N running background tasks`. A `hangman run` waiting in one can't
-  withdraw its request, which stays pending in the console with nobody
-  waiting for the result. Kill the task first (`/tasks kill`), or deny the
-  request. The skill tells the agent not to end a one-shot run with one
-  running.
+  A `bash.timeout_grace` of 0 sends SIGKILL at once, and the client's guard
+  withdraws the request.
+- Leaving a conversation kills its tasks outright. At the end of a one-shot
+  run (`hax -p`), and on quitting, `/new` and `/resume`, hax sends SIGKILL to
+  every task still running and says `stopping N running background tasks`. A
+  `hangman run` waiting in one can't withdraw its request, so its guard does,
+  a few milliseconds after the kill. The skill tells the agent to wait for a
+  task before it ends a one-shot run, since the result is lost.
 - The skill's description is in every session's prompt, and the agent reads
   the rest when it needs a protected environment. hax has no place for the
   live rules that the Claude Code hook and the Pi extension add, so the skill
@@ -445,6 +502,113 @@ output, with exit status 126.
 
 `HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on the server's
 `PATH`.
+
+### maki
+
+[integrations/maki](integrations/maki) is a plugin for maki 0.8, and hax's
+shell is its backstop. Run `make install` first, from the checkout with the
+plugin in it, even if both programs are installed already. With an older
+`hangman` on maki's `PATH`, the plugin blocks every command, and an older
+`hangman-bash` in `BASH_ENV` does too. Set up both parts in your own maki
+config, so they apply in every project and for you alone. Link the directory
+where maki looks for packages:
+
+```sh
+mkdir -p ~/.local/share/maki/site/pack/hangman/start
+ln -s /path/to/hangman/integrations/maki ~/.local/share/maki/site/pack/hangman/start/hangman
+```
+
+`make install` puts the shell in `~/.local/bin`. Name it by its full path in
+`~/.config/maki/.env`, which maki loads into its environment when it starts:
+
+```sh
+BASH_ENV=/home/you/.local/bin/hangman-bash
+```
+
+Then restart maki.
+
+- Before each bash call, the plugin runs `hangman route` and denies a command
+  bound for vm-ops, before maki asks you for permission to run it. The agent
+  gets hangman's reason. That covers a subagent's calls, and those made by
+  `batch` and `code_execution`.
+- A webfetch connects from vm-dev, so the plugin routes its URL as `curl URL`.
+- It fails closed: when `hangman route --test` fails, or `hangman route` can't
+  decide, every bash call and webfetch is denied with the error. The tests run
+  before every call, so a fixed config works at once, with no restart.
+- **maki fails open when the plugin doesn't load.** A syntax error, or a link
+  that leads nowhere: maki runs without the plugin and routes nothing. It says
+  so in the status line, for less than 3 seconds, or on stderr under `maki -p`.
+  With `--no-plugins` it says nothing. That is what the backstop is for.
+- **Another package can drop the plugin's denial**, and maki says nothing. A
+  layer on `tool.*.input` runs outside every tool's own layers, and one that
+  returns nothing drops what they answered. The backstop still stops the
+  command, but nothing stops the web fetch.
+- maki kills a command at its timeout (2 minutes by default), so the plugin
+  gives a call of `hangman run` or `hangman wait` a timeout of a day, and the
+  client stops by itself once its `--wait` passes. The `<hangman>` section has
+  the agent give `--wait 15m`, and so do the commands in the reason for a denial.
+  The agent waits meanwhile. Ctrl+B moves the call
+  to the background, or the agent starts it there (`background: true`), and gets
+  the result as a message.
+- `code_execution` stops the calls it makes after 30 seconds, unless the code
+  gives them longer, and the plugin can't raise that. So a `hangman run` is
+  refused there, and the agent is told to call the bash tool directly.
+- Stopping a waiting `hangman run` withdraws its request. maki stops commands
+  with SIGKILL alone: on Esc Esc, `/new`, `/reload` and quitting, at a timeout,
+  when you or the agent stop a background task, when `maki -p` is interrupted
+  or its `--background-timeout` runs out, and on ACP's `session/cancel` and
+  `session/close`. So the client's guard withdraws the request (see
+  [When the client is killed](#when-the-client-is-killed)), and the stopped
+  call's output doesn't say so. Closing maki's terminal, or killing maki, stops
+  nothing, but the client sees that nobody reads its output any more, and
+  withdraws the request itself, unless its stderr goes elsewhere.
+- The system prompt, a subagent's included, gets a `<hangman>` section: how to
+  use hangman, the routing rules and `hangman tools`. In the TUI, it is built at
+  the session's first prompt, and while routing is broken, again at each one.
+  `maki -p`, `maki acp` and SDK mode build it once, when they start: restart
+  them to give the agent new rules. If routing was broken then, the section
+  says so, and how to get the rules once it is fixed. maki waits for
+  `hangman tools`, for 3 seconds at most, which is what a broker that is off
+  costs.
+
+The backstop works because maki runs every command, yours and the agent's, as
+`bash -c COMMAND`, and bash first sources the file that `BASH_ENV` names. There,
+[integrations/hax/hangman-bash](integrations/hax/hangman-bash) asks
+`hangman route`, and ends that bash when the command can't run here:
+
+- The output is hangman's reason, with exit status 126. A local command runs as
+  it would have. With the plugin loaded too, the plugin denies first, and a
+  local command is routed twice.
+- It routes the commands you type with `!` as well, which the plugin never
+  sees.
+- Commands get `HANGMAN_HARNESS=maki`, unless it is set. maki exports no session
+  id, so without the backstop the console doesn't say that a request came from
+  maki.
+- They get no `HANGMAN_WAIT`, unlike under hax. maki kills a command you type
+  after 5 minutes, and the agent's after 2 where the plugin doesn't see the
+  `hangman run` (in a script file, or when the plugin isn't loaded). At the
+  default 90 seconds, the client stops first, with the request still pending,
+  and prints the `hangman wait ID` to run. So leave `HANGMAN_WAIT` unset in
+  maki's environment.
+- **A `BASH_ENV` that names nothing is ignored without a word**, by maki and by
+  bash. That is why the shell is installed, not named in the checkout. And
+  other settings win over this one: a `BASH_ENV` already in your environment,
+  and one in the `.maki/.env` of a project you told maki to trust.
+- bash ignores `BASH_ENV` in POSIX mode, so `POSIXLY_CORRECT` in maki's
+  environment, even empty, switches the backstop off. So does `POSIX_PEDANTIC`,
+  or a `SHELLOPTS` with `posix` or `privileged` in it.
+- It checks a bash that runs a command, not the ones that command starts, nor
+  one that runs a script file.
+- Web fetches need the plugin.
+
+To check that routing is on, type `!` and one of your `[route.tests]` `hangman`
+commands in a new session: the backstop answers with hangman's reason. Then ask
+the agent to run the same command. The plugin denies it with the reason alone,
+and maki never asks for permission. If maki asks, or the reason ends in
+`Exit code: 126`, the plugin isn't loaded.
+
+`HANGMAN_BIN` names the hangman binary, if it isn't `hangman` on maki's `PATH`.
+The backstop needs `jq` and GNU `timeout`.
 
 ## The operator: the broker in vm-ops
 
@@ -868,6 +1032,7 @@ make test-pi        # the Pi extension in a real Pi (needs pi on PATH)
 make test-claude-code  # the Claude Code hook, fed the JSON Claude Code sends
 make test-hax       # hax's shell, then a real hax (needs hax on PATH)
 make test-opencode  # the OpenCode plugin in a real OpenCode (needs opencode)
+make test-maki      # the maki plugin and its backstop in a real maki (needs maki)
 make lint           # golangci-lint, with .golangci.yml
 ```
 
@@ -933,8 +1098,10 @@ broker's own account (`run_as = ""`, for testing only):
   blocked before it runs, a local one runs with `HANGMAN_WAIT` and
   `PI_SESSION_ID` set, a kubectl call with no `--context` is blocked, Esc and a
   bash timeout on a pending `hangman run` both withdraw the request, a broken
-  routing config blocks every call, and the system prompt carries the rules. The
-  control case shows Pi's own bash tool leaving the request pending on Esc.
+  routing config blocks every call, and the system prompt carries the rules.
+  Without the extension, Pi's own bash tool killed the client on Esc before it
+  could say anything, and its guard withdrew the request; with the client from
+  before the guard, no withdrawal came.
 - The Claude Code hook, fed the JSON Claude Code sends, with a test config and a
   stub hangman (`make test-claude-code`): a call naming a vm-ops context or host
   is denied with hangman's reason, unchanged, and a local one gets no decision;
@@ -954,6 +1121,29 @@ broker's own account (`run_as = ""`, for testing only):
   was moved to the background and got no signal. In an interactive session
   driven in tmux, Esc on a pending `hangman run` against a fake broker withdrew
   the request 73 ms after the key, and SIGKILL came 1.5 seconds after SIGTERM.
+- The guard under Claude Code 2.1.332, in an interactive session driven in
+  tmux with no model it could reach, the commands typed with `!`. Esc killed a
+  process the command had started in a session of its own. With a fake broker
+  that held the client's own withdrawal, Esc on a pending `hangman run`
+  brought that withdrawal 79 ms after the key, and the guard's 1.57 seconds
+  after it, once SIGKILL had killed the client; the guard's parent was init,
+  and its session its own. With the client from before the guard, the
+  withdrawal came 78 ms after the key, the client was killed 1.58 seconds
+  after it, and no other withdrawal came in the next 5 seconds.
+- The guard (`make test`), with the client run as a process of its own and
+  killed outright while its request was pending, both by a SIGKILL to its
+  process group, as hax and Pi send it, and to every process below it, as
+  Claude Code sends it. The guard ran in another session, with init as its
+  parent; the client's stdout, its stderr and a descriptor the harness left
+  open in it all closed while the guard still ran; and the guard withdrew the
+  request and ran the notify command's `end` with the client's pid. A client
+  that stopped on its own terms (a decision, `--wait` passing, a refusal, its
+  own withdrawal on SIGTERM) left the guard nothing to do. A client killed
+  during its own withdrawal had it finished by the guard, with no second
+  `end`, and one killed with its submit on the way had the request withdrawn
+  once the broker knew it. Each of those checks failed with the code behind
+  it removed: the new session, the launcher, the descriptor sweep, each byte
+  the client sends, and the retry.
 - hax's shell, run the way hax runs it, with a test config and a stub hangman
   (`make test-hax`): a local command runs in bash, which gets it byte for byte
   and gives its own output, exit status and `$0`, with no shell option of the
@@ -962,7 +1152,11 @@ broker's own account (`run_as = ""`, for testing only):
   agent gets hangman's reason, unchanged, with exit 126; rules that fail their
   tests, an unreadable config, a missing hangman or jq, output that isn't a
   decision and a `hangman route` that hangs each stop the command; and a stop
-  while `hangman route` runs ends it too.
+  while `hangman route` runs ends it too. As `BASH_ENV`, the way maki uses it, it
+  leaves a local command its arguments, stdin and exit status, and adds nothing
+  to its bash but `HANGMAN_HARNESS`; it stops the same
+  commands, even when it isn't executable; and it doesn't check a script file,
+  or a bash that the command starts.
 - hax 0.7.0 with the shell and the skill set up as above, in one-shot mode,
   with its mock provider making the calls and a fake broker (`make test-hax`):
   a command bound for vm-ops reached the model as hangman's reason, and
@@ -970,14 +1164,17 @@ broker's own account (`run_as = ""`, for testing only):
   the shell; SIGINT, which stops a one-shot run as Esc Esc stops the REPL, on a
   pending `hangman run` withdrew the request, labeled hax, about 1 ms later;
   and `task_wait`'s kill withdrew one pending in a task. A task still running
-  at the end of the run was killed with its request still pending, the gap
-  above, which the test pins. The controls: `bash.timeout_grace` 0 left the
-  request pending, and a `bash.shell` that names nothing ran kubectl here.
+  at the end of the run was killed, and its guard's withdrawal reached the
+  broker 0.4 to 2.1 ms after hax exited; with `bash.timeout_grace` 0, SIGINT
+  killed the client at once, and its guard's withdrawal came 4 to 5 ms after
+  hax exited. With the client from before the guard, neither withdrawal came.
+  The control: a `bash.shell` that names nothing ran kubectl here.
 - hax 0.7.0's REPL, driven in tmux against a fake broker: Esc Esc on a pending
   `hangman run` printed `canceled: interrupted`, and the withdrawal reached the
-  broker 55 ms after the second Esc. `/new`, with a request pending in a
-  background task, said `stopping 1 running background task`, the client was
-  gone, and no withdrawal came.
+  broker 55 ms after the second Esc. With the client from before the guard,
+  `/new`, with a request pending in a background task, said
+  `stopping 1 running background task`, the client was gone, and no
+  withdrawal came.
 
 - The OpenCode plugin in OpenCode 2.4.3, each case in a private server
   (`opencode serve`, with config, data and cache directories of its own) that
@@ -1006,6 +1203,61 @@ broker's own account (`run_as = ""`, for testing only):
   later; and a TUI in a tmux pane gave its commands that pane's `TMUX_PANE`
   with `--standalone`, and none when attached to a server started outside
   tmux.
+- The maki plugin and its backstop in maki 0.8.2, each case one prompt under
+  `maki -p` with config, data, state and cache directories of its own, with a
+  stub model making the calls and a fake broker (`make test-maki`): a bash
+  command naming a vm-ops context is denied before it runs, with hangman's
+  reason, whether the agent, `batch`, `code_execution` or a subagent of either
+  type runs it; a local one runs, and the system prompt, a subagent's included,
+  carries the rules; a kubectl call with no `--context` is denied; a webfetch of
+  a vm-ops host is denied before it connects; a `hangman run` and a
+  `hangman wait` given a timeout of 1 second outlast it, and exit 75 when their
+  `--wait` passes; one made from code is refused, and nothing is submitted; a
+  command that only mentions `hangman run` keeps its own timeout; and a broken
+  config, no hangman, a `hangman route` that hangs, and an answer the plugin
+  can't use each deny the call. A `hangman tools` that never answers is given up
+  after 3 seconds, and a section built while routing was broken is built again
+  when maki next asks. With plugins off, the plugin's link leading nowhere, or
+  another package's layer dropping the denial, the backstop stopped the command,
+  and it labeled the agent's request maki. SIGINT on `maki -p` killed a waiting
+  `hangman run`, and its guard's withdrawal reached the broker; SIGKILL on maki
+  killed only maki, and the client's own withdrawal reached it. The controls:
+  with neither part, kubectl ran and the fetch connected; and with a `BASH_ENV`
+  that names nothing, kubectl ran with nothing said.
+- The maki section above, followed step by step in a home directory with nothing
+  else in it: its check gave the answers it says, with the plugin and without.
+- maki 0.8.2's TUI with both parts, driven in tmux against the same stubs: a
+  command bound for vm-ops was denied with no permission prompt; a command typed
+  with `!` was stopped by the backstop, and ran with the plugin alone; Esc Esc,
+  `/new`, `/reload`, quitting, and stopping a background task, from `/tasks` or
+  by the agent, each killed the client, and its guard withdrew the request (with
+  the client from before the guard, no withdrawal came); closing the terminal
+  and SIGKILL on maki killed nothing, and the client withdrew the request
+  itself, within 35 ms (the client from before it watched its stderr went on
+  waiting; so does this one when its stderr goes to `tail`); a `hangman run`
+  moved to the background with Ctrl+B, and one started there, brought the denial
+  back as a message; a config fixed in mid-session reached the model with the
+  next prompt; and after `/reload` the plugin still denied. The withdrawal came
+  6 to 15 ms after the key, and `notify` ran its `end`. A `hangman run` typed
+  with `!` ended by itself after 91 seconds, with `hangman wait ID` on screen
+  and the request still pending.
+- The same under `maki acp` and `maki -p`: `maki acp` denied the command too,
+  with the section in its system prompt, and `session/cancel`, `session/close`
+  and a `--background-timeout` that ran out each brought the guard's withdrawal,
+  within 6 ms. On SIGHUP, `maki -p` ended alone, and the client withdrew the
+  request after 24 ms. A `hangman run` in a script file exited 75 after 90
+  seconds, inside maki's 2 minutes; given a timeout of 2 seconds, it was killed,
+  and its guard withdrew the request. With a routing config fixed after
+  `maki acp` started, the next session's command ran, under a section that says
+  how to get the rules. With a broker that never answered, `maki -p` took 4
+  seconds, and `maki acp` answered `initialize` after 3.7.
+- maki 0.8.2 with probe plugins: a layer that throws, one that returns nil and a
+  table, one whose `plugin.toml` lacks a permission, and one that hadn't
+  answered after 60 seconds were passed over, and the command ran. A syntax
+  error, a throw while loading and a link to nothing left the plugin out, with a
+  warning on stderr under `maki -p`. In the TUI, the status line showed it at
+  half a second, and no longer at 3. A `BASH_ENV` already in maki's environment,
+  or in the `.maki/.env` of a trusted project, turned the backstop off.
 
 - Notifications, with `hangman serve` in a tmux 3.8 server whose client was a
   pty standing in for the terminal, and requests sent by `hangman run`. With
@@ -1085,8 +1337,17 @@ Not tested yet:
   TUI. The tests use private servers, and send Esc as the API call the TUI
   binds it to (`session.interrupt`), read from OpenCode's bundle.
 - The hax skill with a real model: whether one reads it before its first
-  command against a protected environment, and leaves no task running when it
+  command against a protected environment, and waits for a task before it
   ends a one-shot run. The tests make hax's calls with its mock provider.
+- The maki plugin with a real model: whether one gives `--wait 15m`, as the
+  section and the reason for a denial say to. Without it, a call ends after 90
+  seconds, and so does each `hangman wait ID`, and maki refuses the third
+  identical call in a row. The tests make maki's calls with a stub model.
+- The guard in hax's REPL. Quitting, `/new` and `/resume` end a conversation
+  the way the end of a one-shot run does, which the test covers.
+- The client on macOS. It builds, and the guard falls back to
+  `os.Executable` and `/dev/fd` where Linux has `/proc/self`, but it hasn't
+  run there, and the guard's tests need Linux.
 
 The design and its decisions are in
 [docs/design/hangman.md](docs/design/hangman.md).

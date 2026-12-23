@@ -33,16 +33,22 @@ var notifyTimeout = 5 * time.Second
 // It runs with no shell, its output thrown away, for at most notifyTimeout,
 // and to completion before the client goes on, so an end never overtakes its
 // wait. It never changes what the client prints or its exit code.
+//
+// When the client is killed while its wait is open, its guard runs the end,
+// with the client's HANGMAN_PID (see guard.go).
 type notifier struct {
-	run     func(argv, env []string)
+	run func(argv, env []string)
+	// guard is told when a wait opens and when it ends.
+	guard   *guard
 	id      string
 	code    string
 	argv    []string
+	pid     int
 	waiting bool
 }
 
-func newNotifier(argv []string, id string) *notifier {
-	return &notifier{argv: argv, id: id, run: runNotify}
+func newNotifier(argv []string, id string, g *guard) *notifier {
+	return &notifier{argv: argv, id: id, pid: os.Getpid(), run: runNotify, guard: g}
 }
 
 // observe takes each response the broker sends for the request, the submit's
@@ -75,13 +81,21 @@ func (n *notifier) send(event string, status protocol.Status) {
 	if len(n.argv) == 0 {
 		return
 	}
+	// The guard learns of a wait before it runs, so a client killed while
+	// it runs leaves the end to the guard, and of an end once it has run.
+	if event == "wait" {
+		n.guard.tell(guardWaiting)
+	}
 	argv := append(append([]string(nil), n.argv...), event)
 	n.run(argv, []string{
 		"HANGMAN_REQUEST_ID=" + n.id,
 		"HANGMAN_REQUEST_CODE=" + n.code,
 		"HANGMAN_REQUEST_STATUS=" + string(status),
-		"HANGMAN_PID=" + strconv.Itoa(os.Getpid()),
+		"HANGMAN_PID=" + strconv.Itoa(n.pid),
 	})
+	if event == "end" {
+		n.guard.tell(guardEnded)
+	}
 }
 
 // runNotify runs argv with env added to the client's environment. Its stdin,

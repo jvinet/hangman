@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -17,6 +19,41 @@ import (
 )
 
 const maxPoll = 60 * time.Second
+
+// stopWhenUnread calls stop once nobody can read the client's stderr: the
+// harness that ran it is gone, or its terminal closed, without a signal to the
+// client. Nobody would get the result of a request approved after that.
+func stopWhenUnread(o IO, stop func()) {
+	if o.Stderr != io.Writer(os.Stderr) {
+		return // a test's
+	}
+	go func() {
+		if !unread(2, -1) {
+			return
+		}
+		// Caught, SIGPIPE no longer kills the client at the next line it
+		// writes, so it withdraws the request itself. An ignored one would
+		// be the notify command's too.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+		stop()
+	}()
+}
+
+// unread waits until nobody can read what is written to fd, a pipe, a socket or
+// a terminal, and reports whether that came within timeout milliseconds. A
+// negative timeout is no limit. A file, and the null device, never get there.
+func unread(fd int32, timeout int) bool {
+	// Neither needs asking for: POLLERR comes for a pipe, POLLHUP for a socket,
+	// and both for a terminal.
+	fds := []unix.PollFd{{Fd: fd}}
+	for {
+		n, err := unix.Poll(fds, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		return err == nil && n > 0 && fds[0].Revents&(unix.POLLERR|unix.POLLHUP) != 0
+	}
+}
 
 // follow long-polls until the request is final or waitFor passes. An
 // interrupt cancels a request that is still pending. n sees each response
@@ -36,7 +73,7 @@ func follow(
 	for !last.Status.Final() {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return finish(&last, asJSON, o)
+			return finish(&last, waitFor, asJSON, o)
 		}
 		resp, err := c.Get(ctx, last.ID, min(remaining, maxPoll))
 		switch {
@@ -44,10 +81,10 @@ func follow(
 			// Before the withdrawal, which can take seconds: Claude Code
 			// sends SIGKILL 1.5 s after the SIGTERM that got us here.
 			n.stop(last.Status)
-			return interrupted(ctx, c, &last, o)
+			return interrupted(ctx, c, &last, waitFor, o)
 		case errors.Is(err, errUnreachable):
 			if time.Until(deadline) <= time.Second {
-				o.say("unreachable: %v; the request may still be pending: run: hangman wait %s", err, last.ID)
+				o.say("unreachable: %v; the request may still be pending: run: %s", err, waitCommand(last.ID, waitFor))
 				return ExitUnreachable
 			}
 			time.Sleep(time.Second)
@@ -59,14 +96,43 @@ func follow(
 		last = resp
 		n.observe(&last)
 	}
-	return finish(&last, asJSON, o)
+	return finish(&last, waitFor, asJSON, o)
+}
+
+// waitCommand is the command that goes on waiting for a request. It repeats a
+// --wait longer than the default: an agent runs what the message says, and
+// without it each wait would be a short one again.
+func waitCommand(id string, waitFor time.Duration) string {
+	cmd := "hangman wait " + id
+	if waitFor > defaultWait() {
+		cmd += " --wait " + shortDuration(waitFor)
+	}
+	return cmd
+}
+
+// shortDuration writes 15m for 15m0s, and 1h for 1h0m0s.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // interrupted withdraws a pending request when the agent's command is
 // interrupted, so it isn't approved later with nobody waiting.
-func interrupted(ctx context.Context, c *Client, last *protocol.Response, o IO) int {
+func interrupted(
+	ctx context.Context,
+	c *Client,
+	last *protocol.Response,
+	waitFor time.Duration,
+	o IO,
+) int {
 	if last.Status == protocol.StatusRunning {
-		o.say("running: the command continues; run: hangman wait %s", last.ID)
+		o.say("running: the command continues; run: %s", waitCommand(last.ID, waitFor))
 		return ExitPending
 	}
 	// ctx is already canceled: the withdrawal gets a context of its own.
@@ -82,12 +148,13 @@ func interrupted(ctx context.Context, c *Client, last *protocol.Response, o IO) 
 		o.say("canceled: interrupted; request %s was withdrawn", last.ID)
 		return ExitPending
 	}
-	o.say("%s: interrupted; run: hangman wait %s", resp.Status, last.ID)
+	o.say("%s: interrupted; run: %s", resp.Status, waitCommand(last.ID, waitFor))
 	return ExitPending
 }
 
-// finish prints a response and returns the exit code for it.
-func finish(resp *protocol.Response, asJSON bool, o IO) int {
+// finish prints a response and returns the exit code for it. waitFor is the
+// client's --wait.
+func finish(resp *protocol.Response, waitFor time.Duration, asJSON bool, o IO) int {
 	code := exitCode(resp)
 	if asJSON {
 		enc := json.NewEncoder(o.Stdout)
@@ -111,11 +178,11 @@ func finish(resp *protocol.Response, asJSON bool, o IO) int {
 	if resp.Truncated != nil && *resp.Truncated {
 		o.say("truncated: the output reached the broker's cap; filter it in the request")
 	}
-	statusLine(resp, code, o)
+	statusLine(resp, code, waitFor, o)
 	return code
 }
 
-func statusLine(resp *protocol.Response, code int, o IO) {
+func statusLine(resp *protocol.Response, code int, waitFor time.Duration, o IO) {
 	switch resp.Status {
 	case protocol.StatusCompleted:
 		switch {
@@ -125,7 +192,8 @@ func statusLine(resp *protocol.Response, code int, o IO) {
 			o.say("exit 127: a command was not found; see hangman tools")
 		}
 	case protocol.StatusPending, protocol.StatusRunning:
-		o.say("%s: request %s (code %s) is not finished; run: hangman wait %s", resp.Status, resp.ID, resp.Code, resp.ID)
+		o.say("%s: request %s (code %s) is not finished; run: %s",
+			resp.Status, resp.ID, resp.Code, waitCommand(resp.ID, waitFor))
 	default:
 		o.say("%s: %s", resp.Status, resp.Reason)
 	}
@@ -185,11 +253,15 @@ func Wait(args []string, o IO) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	stopWhenUnread(o, stop)
 	// The request's status is unknown until the broker's first answer, so
 	// the notifier hasn't seen this one.
 	id := fs.Arg(0)
-	return follow(ctx, c, protocol.Response{ID: id, Status: protocol.StatusPending}, opts.wait, opts.json, o,
-		newNotifier(c.notify, id))
+	g := startGuard(c, id, o)
+	code := follow(ctx, c, protocol.Response{ID: id, Status: protocol.StatusPending}, opts.wait, opts.json, o,
+		newNotifier(c.notify, id, g))
+	g.done()
+	return code
 }
 
 // Cancel is `hangman cancel ID`.

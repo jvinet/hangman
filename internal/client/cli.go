@@ -112,7 +112,14 @@ func Run(args []string, o IO) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return submitAndWait(ctx, c, &req, &opts, o)
+	stopWhenUnread(o, stop)
+	// The guard starts before the submit, so no request of this client's
+	// goes unguarded, and stands down only on a return: a client that
+	// panics leaves the request to it, as one killed does.
+	g := startGuard(c, req.ID, o)
+	code := submitAndWait(ctx, c, &req, &opts, o, g)
+	g.done()
+	return code
 }
 
 func buildRequest(opts *runOpts, argv []string, stdin io.Reader) (protocol.Request, error) {
@@ -197,21 +204,33 @@ func session() *protocol.Session {
 	return s
 }
 
-func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *runOpts, o IO) int {
+func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *runOpts, o IO, g *guard) int {
 	body, err := json.Marshal(req)
 	if err != nil {
 		o.say("failed: %v", err)
 		return ExitFailed
 	}
 	resp, err := submit(ctx, c, body)
+	if err != nil && ctx.Err() != nil {
+		// The broker may have the request, or get it yet. The guard tries
+		// again when the broker doesn't know it.
+		g.abandon()
+		if g == nil {
+			o.say("canceled: interrupted; if the broker has request %s, it stays pending; run: hangman cancel %s",
+				req.ID, req.ID)
+			return ExitPending
+		}
+		o.say("canceled: interrupted; request %s is withdrawn if the broker has it", req.ID)
+		return ExitPending
+	}
 	if code, done := submitError(err, &resp, o); done {
 		return code
 	}
 	if resp.Status == protocol.StatusRefused {
-		return finish(&resp, opts.json, o)
+		return finish(&resp, opts.wait, opts.json, o)
 	}
 	o.say("submitted %s (request %s); waiting for the operator's approval", resp.Code, resp.ID)
-	n := newNotifier(c.notify, resp.ID)
+	n := newNotifier(c.notify, resp.ID, g)
 	n.observe(&resp)
 	return follow(ctx, c, resp, opts.wait, opts.json, o, n)
 }

@@ -91,6 +91,21 @@ func TestRouteJSON(t *testing.T) {
 	}
 }
 
+// TestRouteJSONSaysWhetherItWaits pins the waits key, in the JSON either way:
+// the maki plugin takes a decision without it for an older hangman's.
+func TestRouteJSONSaysWhetherItWaits(t *testing.T) {
+	withClientConfig(t, cliConfig)
+	for script, want := range map[string]string{
+		"hangman run -d x -- kubectl --context prod get pods": `"waits": true`,
+		"echo hangman run": `"waits": false`,
+	} {
+		code, stdout, _ := routeCLI([]string{"--json", "--bash", "-"}, script)
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Errorf("%s: exit %d, want %s: %s", script, code, want, stdout)
+		}
+	}
+}
+
 // TestRouteRefusesABadConfig pins exit 64 for a config hangman can't use,
 // so a harness that runs hangman route fails closed instead of reading
 // "no rules" as "run it here".
