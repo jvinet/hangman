@@ -1218,7 +1218,8 @@ broker's own account (`run_as = ""`, for testing only):
   when maki next asks. With plugins off, the plugin's link leading nowhere, or
   another package's layer dropping the denial, the backstop stopped the command,
   and it labeled the agent's request maki. SIGINT on `maki -p` killed a waiting
-  `hangman run`, and its guard's withdrawal reached the broker. The controls:
+  `hangman run`, and its guard's withdrawal reached the broker; SIGKILL on maki
+  killed only maki, and the client's own withdrawal reached it. The controls:
   with neither part, kubectl ran and the fetch connected; and with a `BASH_ENV`
   that names nothing, kubectl ran with nothing said.
 - The maki section above, followed step by step in a home directory with nothing
@@ -1229,21 +1230,25 @@ broker's own account (`run_as = ""`, for testing only):
   `/new`, `/reload`, quitting, and stopping a background task, from `/tasks` or
   by the agent, each killed the client, and its guard withdrew the request (with
   the client from before the guard, no withdrawal came); closing the terminal
-  left the client alive; a `hangman run` moved to the background with Ctrl+B,
-  and one started there, brought the denial back as a message; a config fixed in
-  mid-session reached the model with the next prompt; and after `/reload` the
-  plugin still denied. The withdrawal came 6 to 15 ms after the key, and
-  `notify` ran its `end`. A `hangman run` typed with `!` ended by itself after
-  91 seconds, with `hangman wait ID` on screen and the request still pending.
+  and SIGKILL on maki killed nothing, and the client withdrew the request
+  itself, within 35 ms (the client from before it watched its stderr went on
+  waiting; so does this one when its stderr goes to `tail`); a `hangman run`
+  moved to the background with Ctrl+B, and one started there, brought the denial
+  back as a message; a config fixed in mid-session reached the model with the
+  next prompt; and after `/reload` the plugin still denied. The withdrawal came
+  6 to 15 ms after the key, and `notify` ran its `end`. A `hangman run` typed
+  with `!` ended by itself after 91 seconds, with `hangman wait ID` on screen
+  and the request still pending.
 - The same under `maki acp` and `maki -p`: `maki acp` denied the command too,
   with the section in its system prompt, and `session/cancel`, `session/close`
   and a `--background-timeout` that ran out each brought the guard's withdrawal,
-  within 6 ms. A `hangman run` in a script file exited 75 after 90 seconds,
-  inside maki's 2 minutes; given a timeout of 2 seconds, it was killed, and its
-  guard withdrew the request. With a routing config fixed after `maki acp`
-  started, the next session's command ran, under a section that says how to get
-  the rules. With a broker that never answered, `maki -p` took 4 seconds, and
-  `maki acp` answered `initialize` after 3.7.
+  within 6 ms. On SIGHUP, `maki -p` ended alone, and the client withdrew the
+  request after 24 ms. A `hangman run` in a script file exited 75 after 90
+  seconds, inside maki's 2 minutes; given a timeout of 2 seconds, it was killed,
+  and its guard withdrew the request. With a routing config fixed after
+  `maki acp` started, the next session's command ran, under a section that says
+  how to get the rules. With a broker that never answered, `maki -p` took 4
+  seconds, and `maki acp` answered `initialize` after 3.7.
 - maki 0.8.2 with probe plugins: a layer that throws, one that returns nil and a
   table, one whose `plugin.toml` lacks a permission, and one that hadn't
   answered after 60 seconds were passed over, and the command ran. A syntax
