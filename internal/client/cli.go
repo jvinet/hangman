@@ -222,7 +222,7 @@ func submitAndWait(ctx context.Context, c *Client, req *protocol.Request, opts *
 		return code
 	}
 	if resp.Status == protocol.StatusRefused {
-		return finish(&resp, opts.json, o)
+		return finish(&resp, opts.wait, opts.json, o)
 	}
 	o.say("submitted %s (request %s); waiting for the operator's approval", resp.Code, resp.ID)
 	n := newNotifier(c.notify, resp.ID, g)

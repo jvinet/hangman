@@ -327,6 +327,8 @@ const cases = [
 		check: (r) => [
 			[r.results[0]?.startsWith("Blocked by hangman:") && r.results[0].includes(prodReason), `the reason names the target and the rule: ${r.results[0]}`],
 			[r.results[0]?.includes("Note: test note"), "the reason carries the rule's note"],
+			// Both of its examples. The agent runs what it is told to.
+			[r.results[0]?.split("hangman run --wait 15m -d '").length === 3 && !r.results[0].includes("hangman run -d"), `the reason says to wait 15 minutes: ${r.results[0]}`],
 			[!r.kubectlRan, "kubectl did not run here"],
 			[!submitted(r), "nothing was submitted to the broker"],
 			[!/vm-(ops|dev)/.test(r.results[0]), "the reason calls no machine vm-ops or vm-dev"],
@@ -361,6 +363,7 @@ const cases = [
 		check: (r) => [
 			[r.results[0]?.includes("so hangman routed it as `curl http://localhost:"), `the model was told the URL was routed as curl: ${r.results[0]}`],
 			[r.results[0]?.includes("(route rule 1)"), "the reason names the rule"],
+			[r.results[0]?.includes("hangman run --wait 15m -d") && !r.results[0].includes("hangman run -d"), "the reason says to wait 15 minutes"],
 			[r.fetched === 0, `nothing connected to the host: ${r.fetched}`],
 		],
 	},
@@ -534,12 +537,15 @@ exec "${hangmanBin}" "$@"
 		],
 	},
 	{
+		// Its reason gives no --wait: with no plugin to raise maki's timeout, a long
+		// wait would be cut short.
 		name: "the backstop blocks the command when plugins are off, and labels requests maki",
 		args: ["--no-plugins"],
 		answer: { status: "denied", reason: "test denial" },
 		steps: [bash(prodCall), bash(pendingRun)],
 		check: (r) => [
 			[r.results[0]?.includes(prodReason) && r.results[0].endsWith("Exit code: 126"), `the model got the reason: ${r.results[0]}`],
+			[r.results[0]?.includes("hangman run -d") && !r.results[0].includes("--wait"), `the reason says nothing of a longer wait: ${r.results[0]}`],
 			[!r.kubectlRan, "kubectl did not run here"],
 			[r.results[1]?.includes("denied: test denial"), `hangman run ran, and was denied: ${r.results[1]}`],
 			[r.posts[0]?.session?.harness === "maki", `the request's label: ${show(r.posts[0]?.session)}`],

@@ -53,7 +53,7 @@ func TestFinishOutput(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	r := completed(intp(127), "")
 	r.Redactions = []protocol.Redaction{{Stream: "stdout", Rule: "eks-token", Count: 2}}
-	code := finish(&r, false, IO{Stdout: &stdout, Stderr: &stderr})
+	code := finish(&r, DefaultWait, false, IO{Stdout: &stdout, Stderr: &stderr})
 	if code != 127 || stdout.String() != "out\n" {
 		t.Fatalf("code %d stdout %q", code, stdout.String())
 	}
@@ -128,6 +128,32 @@ func TestRunFlow(t *testing.T) {
 	c, _ = fakeBroker(t, http.StatusAccepted, pending, pending)
 	if code, stderr := runAgainst(t, c, 0); code != ExitPending || !strings.Contains(stderr, "hangman wait x") {
 		t.Fatalf("still pending: code %d stderr %q", code, stderr)
+	}
+}
+
+// TestWaitCommand pins that the command that goes on waiting keeps a --wait
+// longer than the default, and only that: --wait 0 would never wait.
+func TestWaitCommand(t *testing.T) {
+	cases := []struct {
+		env  string
+		wait time.Duration
+		want string
+	}{
+		{"", DefaultWait, "hangman wait x"},
+		{"", 0, "hangman wait x"},
+		{"", 2 * time.Second, "hangman wait x"},
+		{"", 15 * time.Minute, "hangman wait x --wait 15m"},
+		{"", 90 * time.Minute, "hangman wait x --wait 1h30m"},
+		{"", time.Hour, "hangman wait x --wait 1h"},
+		{"", 100 * time.Second, "hangman wait x --wait 1m40s"},
+		{"15m", 15 * time.Minute, "hangman wait x"},
+		{"15m", 20 * time.Minute, "hangman wait x --wait 20m"},
+	}
+	for _, tc := range cases {
+		t.Setenv("HANGMAN_WAIT", tc.env)
+		if got := waitCommand("x", tc.wait); got != tc.want {
+			t.Errorf("HANGMAN_WAIT=%q, --wait %s: %q, want %q", tc.env, tc.wait, got, tc.want)
+		}
 	}
 }
 

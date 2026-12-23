@@ -17,10 +17,10 @@
 -- - maki stops a command at its timeout with SIGKILL, and the client's guard
 --   withdraws its request then. So a call of hangman run or hangman wait gets
 --   a timeout of a day, and the client stops by itself, once its --wait
---   passes: 90 s, or the 15 minutes that the <hangman> section says to give.
---   The section says it, not HANGMAN_WAIT, which would reach the commands no
---   plugin sees too: one in a script file, and one typed with `!`, which maki
---   kills after 2 and 5 minutes. From code_execution a call has the script's
+--   passes: 90 s, or the 15 minutes that the <hangman> section and the reason
+--   for a denial say to give. They say it, not HANGMAN_WAIT, which would reach
+--   the commands no plugin sees too: one in a script file, and one typed with
+--   `!`, which maki kills after 2 and 5 minutes. From code_execution a call has the script's
 --   timeout, 30 s by default, unless the code gives it one: no layer can raise
 --   it, so from there such a call is denied. hangman route says which commands
 --   call them (waits), so one that only mentions them keeps its own timeout.
@@ -144,7 +144,10 @@ local function refusal(args, limit, input)
       return nil, decision.waits
     end
     if decision.to == "hangman" or decision.to == "blocked" then
-      return decision.reason or "Blocked by hangman: " .. decision.to
+      -- hangman's reason gives the commands to run without --wait, which the other
+      -- integrations' HANGMAN_WAIT makes up for. An agent copies them as they are.
+      local reason = decision.reason and decision.reason:gsub("hangman run %-d", "hangman run --wait 15m -d")
+      return reason or "Blocked by hangman: " .. decision.to
     end
   end
   return "Blocked by hangman: hangman route could not decide where this runs, so it was not run: " .. failure(r)

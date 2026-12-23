@@ -77,7 +77,8 @@ hangman route --bash FILE|-   # does this command run here, or go to vm-ops? (se
   with its status, or 128+N when signal N ended it.
 - `--wait` defaults to 90 seconds, under Claude Code's 2-minute bash timeout, or
   to `HANGMAN_WAIT`. Past it, the client exits 75 and prints the
-  `hangman wait ID` to run.
+  `hangman wait ID` to run, with the same `--wait` if that was longer than the
+  default.
 - Ctrl-C while the request is pending withdraws it, and so does a kill the
   client can't catch, or the end of whatever reads its stderr: see
   [When the client is killed](#when-the-client-is-killed).
@@ -543,7 +544,8 @@ Then restart maki.
 - maki kills a command at its timeout (2 minutes by default), so the plugin
   gives a call of `hangman run` or `hangman wait` a timeout of a day, and the
   client stops by itself once its `--wait` passes. The `<hangman>` section has
-  the agent give `--wait 15m`. The agent waits meanwhile. Ctrl+B moves the call
+  the agent give `--wait 15m`, and so do the commands in the reason for a denial.
+  The agent waits meanwhile. Ctrl+B moves the call
   to the background, or the agent starts it there (`background: true`), and gets
   the result as a message.
 - `code_execution` stops the calls it makes after 30 seconds, unless the code
@@ -1327,6 +1329,10 @@ Not tested yet:
 - The hax skill with a real model: whether one reads it before its first
   command against a protected environment, and waits for a task before it
   ends a one-shot run. The tests make hax's calls with its mock provider.
+- The maki plugin with a real model: whether one gives `--wait 15m`, as the
+  section and the reason for a denial say to. Without it, a call ends after 90
+  seconds, and so does each `hangman wait ID`, and maki refuses the third
+  identical call in a row. The tests make maki's calls with a stub model.
 - The guard in hax's REPL. Quitting, `/new` and `/resume` end a conversation
   the way the end of a one-shot run does, which the test covers.
 - The client on macOS. It builds, and the guard falls back to
