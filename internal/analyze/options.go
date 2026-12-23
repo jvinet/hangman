@@ -3,11 +3,14 @@ package analyze
 import "strings"
 
 // scriptSource is where a shell or python reads the script it runs: the code
-// an option gives it, stdin, or a file, named when it is known.
+// an option gives it, stdin, or a file, named when it is known. args is how many
+// arguments, at the end, may be the script's own. They include the file, which
+// after an argument built at run time may be one of them.
 type scriptSource struct {
 	file  string
 	code  []string
 	stdin bool
+	args  int
 }
 
 // shellLongOpts are the options that shells spell as words, and whether the
@@ -88,18 +91,18 @@ func shellCluster(base, cluster string) (flags string, names int) {
 func shellOperand(operands []string, c, s, unknown bool) scriptSource {
 	switch {
 	case c && len(operands) > 0:
-		return scriptSource{code: operands[:1]}
+		return scriptSource{code: operands[:1], args: len(operands) - 1}
 	case c:
 		return scriptSource{}
 	case s:
-		return scriptSource{stdin: true}
+		return scriptSource{stdin: true, args: len(operands)}
 	}
 	return fileOrStdin(operands, unknown)
 }
 
 func fileOrStdin(operands []string, unknown bool) scriptSource {
 	if len(operands) > 0 {
-		return scriptSource{file: operands[0]}
+		return scriptSource{file: operands[0], args: len(operands)}
 	}
 	return scriptSource{stdin: !unknown}
 }
@@ -237,9 +240,10 @@ func pythonScript(args []string) scriptSource {
 	})
 	switch {
 	case ran != nil:
+		ran.args = len(operands)
 		return *ran
 	case len(operands) > 0 && operands[0] == "-":
-		return scriptSource{stdin: true}
+		return scriptSource{stdin: true, args: len(operands)}
 	}
 	return fileOrStdin(operands, unknown)
 }
@@ -260,6 +264,24 @@ func suCode(args []string) []string {
 func scriptCode(args []string) []string {
 	code, _, _ := scriptOpts.codes(args)
 	return code
+}
+
+// takesCode reports whether a program can be given code to run as an argument.
+func takesCode(base string) bool {
+	return isShell(base) || isPython(base) || base == "su" || base == "script"
+}
+
+// hasCode reports whether a program that takesCode is given any in args.
+func hasCode(base string, args []string) bool {
+	switch {
+	case isShell(base):
+		return len(shellScript(base, args).code) > 0
+	case isPython(base):
+		return len(pythonScript(args).code) > 0
+	case base == "su":
+		return len(suCode(args)) > 0
+	}
+	return len(scriptCode(args)) > 0
 }
 
 // trapAction returns the code that trap sets for a signal. trap SIGNAL alone,

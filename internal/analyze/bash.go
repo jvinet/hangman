@@ -251,12 +251,14 @@ func (w *walker) interpreter(base string, args, code []string, line int) {
 			w.nested(c, line)
 		}
 		w.interpreterFile(base, src.file, line)
+		w.scriptArgs(args[len(args)-src.args:], code[len(args)-src.args:], line)
 	case isPython(base):
 		src := pythonScript(args)
 		for _, c := range src.code {
 			*w.pySnippets = append(*w.pySnippets, pySnippet{code: c, line: line})
 		}
 		w.interpreterFile(base, src.file, line)
+		w.scriptArgs(args[len(args)-src.args:], code[len(args)-src.args:], line)
 	case base == "su":
 		for _, c := range suCode(code) {
 			w.nested(c, line)
@@ -267,6 +269,30 @@ func (w *walker) interpreter(base string, args, code []string, line int) {
 				w.interpreterFile(base, a, line)
 				return
 			}
+		}
+	}
+}
+
+// scriptArgs follows the first program among a script's arguments that is given
+// code, since the script may run it: bash ./with-env.sh bash -c CODE. A script's
+// own -c is no code: bash ./build.sh -c release.env.
+func (w *walker) scriptArgs(args, code []string, line int) {
+	tried := 0
+	for i := range code {
+		base := path.Base(code[i])
+		switch {
+		case w.routing && base == "hangman":
+			return // the rest is what vm-ops will run
+		case !takesCode(base):
+			continue
+		case hasCode(base, code[i+1:]):
+			w.inner(args[i:], code[i:], line)
+			return
+		}
+		// Each try may read all the arguments, so they are few.
+		tried++
+		if tried >= maxNesting {
+			return
 		}
 	}
 }

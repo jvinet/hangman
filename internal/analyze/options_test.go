@@ -357,12 +357,56 @@ func TestCodeWithExpansions(t *testing.T) {
 	}
 }
 
+// TestScriptArguments pins that shell code among a script's arguments is read,
+// since the script may run it, and that a script's own -c is no code.
+func TestScriptArguments(t *testing.T) {
+	const code = "-c 'kubectl --context prod get pods'"
+	for _, script := range []string{
+		"bash ./with-env.sh bash " + code,
+		"bash ./with-env.sh bash -lc 'kubectl --context prod get pods'",
+		`bash ./with-env.sh bash -c "kubectl --context prod get pods -n $NS"`,
+		"timeout 60 bash -e ./with-env.sh env A=1 sh " + code,
+		"sh ./with-env.sh sh ./retry.sh bash " + code,
+		"sh ./with-env.sh --shell bash 3 sh " + code,
+		`bash "$DIR/with-env.sh" bash ` + code,
+		`bash "$DIR/with-env.sh" -s web bash ` + code,
+		`bash $OPTS ./with-env.sh bash ` + code,
+		"bash -s web bash " + code + " < with-env.sh",
+		`bash -c '. ./env.sh; "$@"' _ bash ` + code,
+		"fish ./with-env.fish bash " + code,
+		"bash ./with-env.sh su deploy " + code,
+		"bash ./with-env.sh script -q /dev/null " + code,
+		"python3 ./with_env.py bash " + code,
+		"python3 -m with_env bash " + code,
+	} {
+		for name, a := range map[string]Analysis{"routing": routeBash(t, script), "review": analyzeBash(t, script)} {
+			if !slices.Equal(a.Contexts, []string{"prod"}) || !slices.Contains(a.Calls, "kubectl") {
+				t.Errorf("%s: %s: contexts %v, calls %v", name, script, a.Contexts, a.Calls)
+			}
+		}
+	}
+	for script, want := range map[string][]string{
+		"bash ./build.sh -c release.env":       {"bash"},
+		"bash ./build.sh --shell sh release":   {"bash"},
+		"bash ./build.sh script su python3 sh": {"bash"},
+	} {
+		if a := analyzeBash(t, script); !slices.Equal(a.Calls, want) {
+			t.Errorf("%s: calls %v, want %v", script, a.Calls, want)
+		}
+	}
+	// What a hangman call sends to vm-ops doesn't run here, behind a script too.
+	if a := routeBash(t, "bash ./with-env.sh hangman run -d x -- bash "+code); len(a.Contexts) != 0 {
+		t.Errorf("contexts %v, want none", a.Contexts)
+	}
+}
+
 // TestNestingIsBounded pins that commands which run commands are followed only
 // so deep. Each level reads all the arguments below it, so without a bound a
 // request of 100 KB took the broker seconds.
 func TestNestingIsBounded(t *testing.T) {
 	for level, last := range map[string]string{
-		"find . -exec ": "kubectl get pods",
+		"find . -exec ":               "kubectl get pods",
+		"bash ./run.sh bash -c true ": "bash -c 'kubectl get pods'",
 	} {
 		if a := analyzeBash(t, strings.Repeat(level, maxNesting-1)+last); !slices.Contains(a.Calls, "kubectl") {
 			t.Errorf("%d times %q: calls %v lack kubectl", maxNesting-1, level, a.Calls)
